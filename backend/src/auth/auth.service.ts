@@ -10,11 +10,12 @@ import { LoginDto } from './dto/login.dto';
 import { hashPassword, verifyPassword } from './password';
 import { AccessTokenPayload, AuthenticatedUser } from './auth.types';
 
-const TOKEN_TTL_SECONDS = 900;
+const DEFAULT_TOKEN_TTL_SECONDS = 900;
 
 @Injectable()
 export class AuthService {
   private readonly signingSecret: string;
+  private readonly tokenTtlSeconds: number;
 
   constructor(private readonly prisma: PrismaService) {
     const secret = process.env.AUTH_JWT_SECRET;
@@ -22,6 +23,11 @@ export class AuthService {
       throw new Error('AUTH_JWT_SECRET must be configured with at least 32 bytes');
     }
     this.signingSecret = secret;
+    const configuredTtl = Number.parseInt(process.env.AUTH_ACCESS_TOKEN_TTL_SECONDS ?? '', 10);
+    this.tokenTtlSeconds =
+      Number.isInteger(configuredTtl) && configuredTtl > 0 && configuredTtl <= 86_400
+        ? configuredTtl
+        : DEFAULT_TOKEN_TTL_SECONDS;
   }
 
   async register(input: RegisterDto) {
@@ -57,12 +63,12 @@ export class AuthService {
       email: user.email,
       role: user.role,
       iat: now,
-      exp: now + TOKEN_TTL_SECONDS,
+      exp: now + this.tokenTtlSeconds,
     };
     return {
       accessToken: this.signPayload(payload),
       tokenType: 'Bearer',
-      expiresIn: TOKEN_TTL_SECONDS,
+      expiresIn: this.tokenTtlSeconds,
       user: { id: user.id, email: user.email, role: user.role },
     };
   }
@@ -121,7 +127,7 @@ export class AuthService {
       typeof claims.exp !== 'number' ||
       claims.exp <= now ||
       claims.iat > now ||
-      claims.exp - claims.iat > TOKEN_TTL_SECONDS
+      claims.exp - claims.iat > this.tokenTtlSeconds
     ) {
       throw new UnauthorizedException('Invalid or expired access token');
     }

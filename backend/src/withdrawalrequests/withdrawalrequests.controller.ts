@@ -1,4 +1,6 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete } from '@nestjs/common';
+import { Controller, Get, Post, Body, Patch, Param, Delete, Req } from '@nestjs/common';
+import { Request } from 'express';
+import { AuthenticatedUser } from '../auth/auth.types';
 import { WithdrawalrequestsService } from './withdrawalrequests.service';
 import { CreateWithdrawalrequestDto } from './dto/create-withdrawalrequest.dto';
 import { UpdateWithdrawalrequestDto } from './dto/update-withdrawalrequest.dto';
@@ -8,27 +10,27 @@ export class WithdrawalrequestsController {
   constructor(private readonly withdrawalrequestsService: WithdrawalrequestsService) {}
 
   @Post()
-  create(@Body() createWithdrawalrequestDto: CreateWithdrawalrequestDto) {
-    return this.withdrawalrequestsService.create(createWithdrawalrequestDto);
+  create(@Body() createWithdrawalrequestDto: CreateWithdrawalrequestDto, @Req() request: Request & { user: AuthenticatedUser }) {
+    return this.withdrawalrequestsService.create(createWithdrawalrequestDto, request.user);
   }
 
   @Get()
-  findAll() {
-    return this.withdrawalrequestsService.findAll();
+  findAll(@Req() request: Request & { user: AuthenticatedUser }) {
+    return this.withdrawalrequestsService.findAll(request.user);
   }
 
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.withdrawalrequestsService.findOne(+id);
+  findOne(@Param('id') id: string, @Req() request: Request & { user: AuthenticatedUser }) {
+    return this.withdrawalrequestsService.findOne(+id, request.user);
   }
 
   @Patch(':id')
-  update(@Param('id') id: string, @Body() updateWithdrawalrequestDto: UpdateWithdrawalrequestDto) {
-    return this.withdrawalrequestsService.update(+id, updateWithdrawalrequestDto);
+  update(@Param('id') id: string, @Body() updateWithdrawalrequestDto: UpdateWithdrawalrequestDto, @Req() request: Request & { user: AuthenticatedUser }) {
+    return this.withdrawalrequestsService.update(+id, updateWithdrawalrequestDto, request.user);
   }
 
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.withdrawalrequestsService.remove(+id);
+  remove(@Param('id') id: string, @Req() request: Request & { user: AuthenticatedUser }) {
+    return this.withdrawalrequestsService.remove(+id, request.user);
   }
 }

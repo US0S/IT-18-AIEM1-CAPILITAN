@@ -1,4 +1,6 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete } from '@nestjs/common';
+import { Controller, Get, Post, Body, Patch, Param, Delete, Req } from '@nestjs/common';
+import { Request } from 'express';
+import { AuthenticatedUser } from '../auth/auth.types';
 import { GroupwalletsService } from './groupwallets.service';
 import { CreateGroupwalletDto } from './dto/create-groupwallet.dto';
 import { UpdateGroupwalletDto } from './dto/update-groupwallet.dto';
@@ -8,27 +10,27 @@ export class GroupwalletsController {
   constructor(private readonly groupwalletsService: GroupwalletsService) {}
 
   @Post()
-  create(@Body() createGroupwalletDto: CreateGroupwalletDto) {
-    return this.groupwalletsService.create(createGroupwalletDto);
+  create(@Body() createGroupwalletDto: CreateGroupwalletDto, @Req() request: Request & { user: AuthenticatedUser }) {
+    return this.groupwalletsService.create(createGroupwalletDto, request.user);
   }
 
   @Get()
-  findAll() {
-    return this.groupwalletsService.findAll();
+  findAll(@Req() request: Request & { user: AuthenticatedUser }) {
+    return this.groupwalletsService.findAll(request.user);
   }
 
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.groupwalletsService.findOne(+id);
+  findOne(@Param('id') id: string, @Req() request: Request & { user: AuthenticatedUser }) {
+    return this.groupwalletsService.findOne(+id, request.user);
   }
 
   @Patch(':id')
-  update(@Param('id') id: string, @Body() updateGroupwalletDto: UpdateGroupwalletDto) {
-    return this.groupwalletsService.update(+id, updateGroupwalletDto);
+  update(@Param('id') id: string, @Body() updateGroupwalletDto: UpdateGroupwalletDto, @Req() request: Request & { user: AuthenticatedUser }) {
+    return this.groupwalletsService.update(+id, updateGroupwalletDto, request.user);
   }
 
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.groupwalletsService.remove(+id);
+  remove(@Param('id') id: string, @Req() request: Request & { user: AuthenticatedUser }) {
+    return this.groupwalletsService.remove(+id, request.user);
   }
 }

@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateWithdrawalrequestDto } from './dto/create-withdrawalrequest.dto';
 import { UpdateWithdrawalrequestDto } from './dto/update-withdrawalrequest.dto';
@@ -7,24 +8,45 @@ import { UpdateWithdrawalrequestDto } from './dto/update-withdrawalrequest.dto';
 export class WithdrawalrequestsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  create(input: CreateWithdrawalrequestDto) {
+  async create(input: CreateWithdrawalrequestDto, requester: AuthenticatedUser) {
+    const membership = await this.prisma.groupMember.findUnique({
+      where: { groupId_userId: { groupId: input.groupId, userId: requester.id } },
+    });
+    if (!membership) throw new ForbiddenException('You must be a wallet member to request a withdrawal');
     return this.prisma.withdrawalRequest.create({
-      data: { groupId: input.groupId, requestedBy: input.requestedBy, amount: input.amount, purpose: input.purpose.trim() },
+      data: { groupId: input.groupId, requestedBy: requester.id, amount: input.amount, purpose: input.purpose.trim() },
       include: { approvals: true },
     });
   }
 
-  findAll() {
-    return this.prisma.withdrawalRequest.findMany({ include: { approvals: true }, orderBy: { createdAt: 'desc' } });
+  findAll(requester: AuthenticatedUser) {
+    return this.prisma.withdrawalRequest.findMany({
+      where: requester.role === 'admin' ? undefined : { group: { members: { some: { userId: requester.id } } } },
+      include: { approvals: true },
+      orderBy: { createdAt: 'desc' },
+    });
   }
 
-  async findOne(id: number) {
+  async findOne(id: number, requester: AuthenticatedUser) {
     const item = await this.prisma.withdrawalRequest.findUnique({ where: { id }, include: { approvals: true } });
     if (!item) throw new NotFoundException('Withdrawal request not found');
+    if (requester.role !== 'admin') {
+      const membership = await this.prisma.groupMember.findUnique({
+        where: { groupId_userId: { groupId: item.groupId, userId: requester.id } },
+      });
+      if (!membership) throw new ForbiddenException('You must be a wallet member to view this request');
+    }
     return item;
   }
 
-  async update(id: number, input: UpdateWithdrawalrequestDto) {
+  async update(id: number, input: UpdateWithdrawalrequestDto, requester: AuthenticatedUser) {
+    const request = await this.findOne(id, requester);
+    if (input.status !== undefined && requester.role !== 'admin') {
+      throw new ForbiddenException('Only an administrator can change the request status');
+    }
+    if (request.requestedBy !== requester.id && requester.role !== 'admin') {
+      throw new ForbiddenException('Only the requester can update this withdrawal');
+    }
     try {
       return await this.prisma.withdrawalRequest.update({
         where: { id },
@@ -40,7 +62,11 @@ export class WithdrawalrequestsService {
     }
   }
 
-  async remove(id: number) {
+  async remove(id: number, requester: AuthenticatedUser) {
+    const request = await this.findOne(id, requester);
+    if (request.requestedBy !== requester.id && requester.role !== 'admin') {
+      throw new ForbiddenException('Only the requester can cancel this withdrawal');
+    }
     try {
       return await this.prisma.withdrawalRequest.delete({ where: { id } });
     } catch (error) {

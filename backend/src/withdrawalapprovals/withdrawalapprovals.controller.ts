@@ -1,4 +1,6 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete } from '@nestjs/common';
+import { Controller, Get, Post, Body, Patch, Param, Delete, Req } from '@nestjs/common';
+import { Request } from 'express';
+import { AuthenticatedUser } from '../auth/auth.types';
 import { WithdrawalapprovalsService } from './withdrawalapprovals.service';
 import { CreateWithdrawalapprovalDto } from './dto/create-withdrawalapproval.dto';
 import { UpdateWithdrawalapprovalDto } from './dto/update-withdrawalapproval.dto';
@@ -8,8 +10,8 @@ export class WithdrawalapprovalsController {
   constructor(private readonly withdrawalapprovalsService: WithdrawalapprovalsService) {}
 
   @Post()
-  create(@Body() createWithdrawalapprovalDto: CreateWithdrawalapprovalDto) {
-    return this.withdrawalapprovalsService.create(createWithdrawalapprovalDto);
+  create(@Body() createWithdrawalapprovalDto: CreateWithdrawalapprovalDto, @Req() request: Request & { user: AuthenticatedUser }) {
+    return this.withdrawalapprovalsService.create(createWithdrawalapprovalDto, request.user);
   }
 
   @Get()

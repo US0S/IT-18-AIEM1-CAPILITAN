@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
 import { UpdateTransactionDto } from './dto/update-transaction.dto';
@@ -7,17 +8,46 @@ import { UpdateTransactionDto } from './dto/update-transaction.dto';
 export class TransactionsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  create(input: CreateTransactionDto) {
-    return this.prisma.transaction.create({
-      data: {
-        type: input.type,
-        amount: input.amount,
-        accountId: input.accountId,
-        withdrawalRequestId: input.withdrawalRequestId,
-        groupId: input.groupId,
-        contributionId: input.contributionId,
-        referenceNo: input.referenceNo,
-      },
+  async create(input: CreateTransactionDto, requester: AuthenticatedUser) {
+    if (input.type !== 'contribution' || input.accountId === undefined || input.groupId === undefined) {
+      if (requester.role !== 'admin') {
+        throw new ForbiddenException('Only members can record contributions; other ledger entries are system-managed');
+      }
+      return this.prisma.transaction.create({ data: input });
+    }
+
+    const membership = await this.prisma.groupMember.findUnique({
+      where: { groupId_userId: { groupId: input.groupId, userId: requester.id } },
+    });
+    if (!membership) throw new ForbiddenException('You must be a wallet member to contribute');
+
+    return this.prisma.$transaction(async (transaction) => {
+      const account = await transaction.account.findUnique({ where: { id: input.accountId } });
+      if (!account || account.userId !== requester.id) {
+        throw new ForbiddenException('You can only contribute from your own account');
+      }
+      if (account.status !== 'active' || account.balance.lt(input.amount)) {
+        throw new BadRequestException('Insufficient account balance');
+      }
+      await transaction.account.update({
+        where: { id: account.id },
+        data: { balance: { decrement: input.amount } },
+      });
+      await transaction.groupWallet.update({
+        where: { id: input.groupId },
+        data: { balance: { increment: input.amount } },
+      });
+      return transaction.transaction.create({
+        data: {
+          type: 'contribution',
+          amount: input.amount,
+          status: 'success',
+          accountId: input.accountId,
+          groupId: input.groupId,
+          contributionId: input.contributionId,
+          referenceNo: input.referenceNo,
+        },
+      });
     });
   }
 
