@@ -13,7 +13,7 @@ jobs:
       DATABASE_URL: "postgresql://user:pass@localhost:5432/db?schema=public"
     defaults:
       run:
-        working-directory: ./final_project/backend
+        working-directory: ./backend
 
     steps:
       - name: Checkout code
