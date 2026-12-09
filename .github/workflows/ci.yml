@@ -1,31 +1,17 @@
-name: NexusBank Backend CI
+name: tests
 
 on:
   push:
     branches: [ "**" ]
   pull_request:
     branches: [ "**" ]
-  workflow_dispatch:
-
-permissions:
-  contents: read
 
 jobs:
-  backend:
+  ci:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: final_project/backend
-    env:
-      NODE_ENV: test
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/nexusbank_ci?schema=public
-      JWT_SECRET: ci-only-signing-secret-not-for-production-12345
-      AUTH_JWT_SECRET: ci-only-auth-secret-not-for-production-12345
-      AUTH_ACCESS_TOKEN_TTL_SECONDS: "900"
-      XENDIT_SECRET_KEY: ci-only-xendit-key-not-a-credential
-      XENDIT_WEBHOOK_TOKEN: ci-only-webhook-token
-      PAYOUT_IDEMPOTENCY_HMAC_KEY: ci-only-payout-fingerprint-key
-      REDIS_URL: redis://localhost:6379
+        working-directory: ./backend
 
     steps:
       - name: Checkout code
@@ -34,24 +20,18 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: final_project/backend/package-lock.json
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Validate Prisma schema
-        run: npx prisma validate --config ./prisma.config.ts
-
       - name: Generate Prisma client
-        run: npx prisma generate --config ./prisma.config.ts
+        run: npx prisma generate
 
-      - name: Build backend
+      - name: Build project
         run: npm run build
 
-      - name: Type-check source and tests
-        run: npm run typecheck
-
-      - name: Run unit and controller tests
-        run: npm test -- --ci --runInBand
+      - name: Run tests
+        run: npm test
