@@ -1,0 +1,22 @@
+# Environment and credentials
+.env
+.env.*
+!.env.example
+**/*.csv
+
+# Dependencies and build output
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+coverage/
+
+# Generated Prisma clients
+backend/generated/prisma/
+backend/src/generated/prisma/
+**/generated/prisma/
+
+# Logs and local tooling
+*.log
+npm-debug.log*
+.DS_Store
