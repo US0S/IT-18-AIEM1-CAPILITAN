@@ -41,7 +41,81 @@ describe('TransactionsService', () => {
           { groupId: null, vault: { userId: 21 } },
         ],
       },
+      include: {
+        withdrawalRequest: { select: { purpose: true } },
+        contribution: { select: { title: true } },
+      },
       orderBy: { createdAt: 'desc' },
+    });
+  });
+
+  it('returns all transaction records with user and group context for administrators', async () => {
+    prisma.transaction.findMany.mockResolvedValue([]);
+
+    await expect(
+      service.findAll({
+        id: 1,
+        email: 'admin@example.com',
+        role: 'ADMIN',
+      }),
+    ).resolves.toEqual([]);
+    expect(prisma.transaction.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: undefined,
+        include: expect.objectContaining({
+          account: expect.any(Object),
+          group: { select: { id: true, name: true } },
+        }),
+        orderBy: { createdAt: 'desc' },
+      }),
+    );
+  });
+
+  it('filters and paginates administrator ledger queries', async () => {
+    prisma.transaction.findMany.mockResolvedValue([{ id: 21 }]);
+    prisma.transaction.count.mockResolvedValue(31);
+
+    await expect(
+      service.findAll(
+        { id: 1, email: 'admin@example.com', role: 'admin' },
+        {
+          page: '2',
+          limit: '15',
+          search: 'Ada',
+          type: 'cash_in',
+          status: 'COMPLETED',
+          scope: 'PERSONAL',
+        },
+      ),
+    ).resolves.toEqual({
+      items: [{ id: 21 }],
+      total: 31,
+      page: 2,
+      limit: 15,
+      totalPages: 3,
+    });
+
+    const query = prisma.transaction.findMany.mock.calls[0]?.[0] as {
+      where: { AND: Array<Record<string, unknown>> };
+      skip: number;
+      take: number;
+    };
+    expect(query.skip).toBe(15);
+    expect(query.take).toBe(15);
+    expect(query.where.AND).toEqual(
+      expect.arrayContaining([
+        { type: { contains: 'cash_in', mode: 'insensitive' } },
+        { groupId: null },
+        {
+          OR: [
+            { paymentStatus: 'COMPLETED' },
+            { paymentStatus: null, status: 'success' },
+          ],
+        },
+      ]),
+    );
+    expect(prisma.transaction.count).toHaveBeenCalledWith({
+      where: query.where,
     });
   });
 
@@ -191,6 +265,58 @@ describe('TransactionsService', () => {
       purposeOrDescription: 'Approved expense',
       referenceNo: 'GW-test',
       status: 'COMPLETED',
+    });
+  });
+
+  it('includes user and group metadata in transaction details for administrators', async () => {
+    prisma.transaction.findUnique.mockResolvedValue({
+      id: 16,
+      type: 'group_withdrawal',
+      amount: { toFixed: () => '100.00' },
+      status: 'success',
+      paymentStatus: 'COMPLETED',
+      accountId: 5,
+      groupId: 6,
+      vaultId: null,
+      referenceNo: 'GW-admin-view',
+      idempotencyKey: 'group-withdrawal-admin-view',
+      createdAt: new Date('2026-01-03T00:00:00.000Z'),
+      paymentChannel: null,
+      payoutChannel: null,
+      providerId: null,
+      account: {
+        userId: 21,
+        accountNumber: 'NB-0021',
+        user: {
+          fullName: 'Member Name',
+          firstName: 'Member',
+          lastName: 'Name',
+          nickname: null,
+          email: 'member@example.com',
+        },
+      },
+      group: {
+        id: 6,
+        name: 'Student Council',
+        members: [],
+      },
+      vault: null,
+      withdrawalRequest: { purpose: 'Approved expense' },
+      contribution: null,
+    });
+
+    await expect(
+      service.findOneDetail(16, {
+        id: 1,
+        email: 'admin@example.com',
+        role: 'ADMIN',
+      }),
+    ).resolves.toMatchObject({
+      type: 'GROUP_WITHDRAWAL',
+      userName: 'Member Name',
+      groupName: 'Student Council',
+      accountNumber: 'NB-0021',
+      purposeOrDescription: 'Approved expense',
     });
   });
 

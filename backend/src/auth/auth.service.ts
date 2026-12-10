@@ -1,7 +1,9 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -13,6 +15,7 @@ import { hashPassword, verifyPassword } from './password';
 import { AccessTokenPayload, AuthenticatedUser } from './auth.types';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { appendAuditEntry } from '../auditlogs/audit-chain';
+import { Prisma } from '../generated/prisma/client';
 
 const DEFAULT_TOKEN_TTL_SECONDS = 900;
 
@@ -99,12 +102,143 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({ where: { email } });
     if (
       !user ||
-      !user.isActive ||
       !(await verifyPassword(input.password, user.passwordHash))
     ) {
       throw new UnauthorizedException('Invalid email or password');
     }
 
+    if (!user.isActive) {
+      const lastDeactivation = await this.findLatestDeactivation(
+        this.prisma,
+        user.id,
+      );
+      if (lastDeactivation?.action === 'ADMIN_DEACTIVATE_USER') {
+        throw new ForbiddenException(
+          'This account was deactivated by a system administrator. Please contact an admin to restore access.',
+        );
+      }
+      if (lastDeactivation?.action === 'SELF_DEACTIVATE_ACCOUNT') {
+        return {
+          requiresReactivation: true as const,
+          email: user.email,
+          message:
+            'Your account is currently deactivated. Confirm below to reactivate and sign in.',
+        };
+      }
+      throw new UnauthorizedException('This account is inactive');
+    }
+
+    return this.createLoginResponse(user);
+  }
+
+  async deactivateSelf(
+    userId: number,
+    currentPassword: string,
+    authorizationHeader?: string,
+  ) {
+    if (!authorizationHeader?.startsWith('Bearer ')) {
+      throw new UnauthorizedException('A bearer token is required');
+    }
+    const payload = this.verifyToken(authorizationHeader.slice(7));
+    if (payload.sub !== userId) {
+      throw new UnauthorizedException('Token subject does not match user');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${userId} FOR UPDATE`;
+      const user = await tx.user.findUnique({ where: { id: userId } });
+      if (!user) throw new NotFoundException('User not found');
+      if (user.role.toLowerCase() === 'admin') {
+        throw new ForbiddenException(
+          'Administrators cannot deactivate their accounts through this flow',
+        );
+      }
+      if (!user.isActive) {
+        throw new ConflictException('This account is already deactivated');
+      }
+      if (!(await verifyPassword(currentPassword, user.passwordHash))) {
+        throw new UnauthorizedException('Current password is incorrect');
+      }
+
+      await tx.user.update({
+        where: { id: userId },
+        data: { isActive: false },
+        select: { id: true },
+      });
+      await appendAuditEntry(tx, {
+        userId,
+        action: 'SELF_DEACTIVATE_ACCOUNT',
+        entityType: 'User',
+        entityId: userId,
+        details: { deactivatedBy: 'self' },
+      });
+      await tx.revokedToken.create({
+        data: {
+          jti: payload.jti,
+          userId,
+          expiresAt: new Date(payload.exp * 1000),
+        },
+      });
+    });
+
+    return { message: 'Your account has been deactivated' };
+  }
+
+  async reactivateSelf(input: LoginDto) {
+    const email = input.email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({ where: { email } });
+    if (!user || !(await verifyPassword(input.password, user.passwordHash))) {
+      throw new UnauthorizedException('Invalid email or password');
+    }
+    if (user.isActive) return this.createLoginResponse(user);
+
+    const reactivated = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${user.id} FOR UPDATE`;
+      const current = await tx.user.findUnique({ where: { id: user.id } });
+      if (!current) throw new NotFoundException('User not found');
+      if (current.isActive) return current;
+
+      const lastDeactivation = await this.findLatestDeactivation(tx, user.id);
+      if (lastDeactivation?.action === 'ADMIN_DEACTIVATE_USER') {
+        throw new ForbiddenException(
+          'This account was deactivated by a system administrator. Please contact an admin to restore access.',
+        );
+      }
+      if (lastDeactivation?.action !== 'SELF_DEACTIVATE_ACCOUNT') {
+        throw new ForbiddenException(
+          'This account is not eligible for self-reactivation',
+        );
+      }
+      if (!(await verifyPassword(input.password, current.passwordHash))) {
+        throw new UnauthorizedException('Invalid email or password');
+      }
+
+      const updated = await tx.user.update({
+        where: { id: user.id },
+        data: { isActive: true },
+      });
+      await appendAuditEntry(tx, {
+        userId: user.id,
+        action: 'SELF_REACTIVATE_ACCOUNT',
+        entityType: 'User',
+        entityId: user.id,
+        details: { reactivatedBy: 'self' },
+      });
+      return updated;
+    });
+
+    return this.createLoginResponse(reactivated);
+  }
+
+  private createLoginResponse(user: {
+    id: number;
+    email: string;
+    role: string;
+    fullName: string;
+    firstName: string | null;
+    lastName: string | null;
+    nickname: string | null;
+  }) {
     const now = Math.floor(Date.now() / 1000);
     const payload: AccessTokenPayload = {
       sub: user.id,
@@ -128,6 +262,23 @@ export class AuthService {
         nickname: user.nickname,
       },
     };
+  }
+
+  private async findLatestDeactivation(
+    client: Pick<Prisma.TransactionClient, 'auditLog'>,
+    userId: number,
+  ) {
+    return await client.auditLog.findFirst({
+      where: {
+        entityType: 'User',
+        entityId: userId,
+        action: {
+          in: ['ADMIN_DEACTIVATE_USER', 'SELF_DEACTIVATE_ACCOUNT'],
+        },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { action: true },
+    });
   }
 
   async authenticate(authorizationHeader?: string): Promise<AuthenticatedUser> {

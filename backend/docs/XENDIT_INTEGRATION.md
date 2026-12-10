@@ -30,7 +30,16 @@ calls use Basic Auth with the key as the username and an empty password.
 Cash-ins create invoices with `POST /v2/invoices` and verify their status with
 `GET /v2/invoices/:id`. The invoice `external_id` is the local transaction
 reference, and the same idempotency key is used for retries. Payouts use
-`POST /v2/payouts` with Xendit's idempotency header.
+`POST /v2/payouts` with Xendit's idempotency header. Pending payouts can be
+reconciled with `GET /v2/payouts/:id`; provider-confirmed failures are refunded
+under a transaction row lock.
+
+For local demonstrations only, `XENDIT_SANDBOX_AUTO_SETTLE=true` may be set
+when `NODE_ENV` is not `production` and `XENDIT_SECRET_KEY` is a
+`xnd_development_` key. An accepted/pending sandbox payout is then marked
+`COMPLETED` locally so the application can be demonstrated without an
+inbound webhook tunnel. This is a local simulation, not proof that a payout
+settled at Xendit. The default is `false`; production never uses this shortcut.
 
 ## Setup and migration
 
@@ -73,8 +82,9 @@ Set the same callback verification token in Xendit's webhook configuration and
 ## Routes
 
 All paths use the global `/api` prefix. All routes except the callback require
-a bearer access token. Reconciliation endpoints additionally require role
-`admin`.
+a bearer access token. Xendit balance and provider transaction reads are
+admin-only; cash-out reconciliation is scoped to the authenticated user's
+personal accounts.
 
 | Method and path | Result |
 | --- | --- |
@@ -82,6 +92,7 @@ a bearer access token. Reconciliation endpoints additionally require role
 | `POST /api/accounts/:id/cash-in` | Creates a pending PHP cash-in for the authenticated user's account. |
 | `POST /api/accounts/me/cash-in/:referenceNo/sync` | Fetches invoice status directly from Xendit and credits the account once if paid. |
 | `POST /api/accounts/:id/cash-out` | Atomically reserves funds and submits an idempotent PHP payout. |
+| `POST /api/accounts/me/cash-out/reconcile` | Re-reads the authenticated user's pending payout statuses from Xendit and settles terminal results. |
 | `GET /api/xendit/balance?currency=PHP` | Reads the Xendit cash balance. |
 | `GET /api/xendit/transactions?limit=50` | Reads Xendit transaction history (limit 1–100). |
 | `POST /api/webhooks/xendit` | Public, token-protected Xendit event receiver. |
@@ -170,8 +181,10 @@ Example `201` response:
 
 Supported channels are `PH_GCASH`, `PH_PAYMAYA`, `PH_BDO`, and `PH_BPI`.
 If Xendit times out or returns a retryable failure, the ledger remains pending
-and funds stay reserved; retry with the same key and body. A definitive payout
-rejection refunds the balance. Group withdrawal approvals are internal
+and funds stay reserved; retry with the same key and body. Use the cash-out
+reconciliation endpoint from the transactions page to query pending provider
+statuses without a webhook tunnel. A definitive payout rejection refunds the
+balance. Group withdrawal approvals are internal
 transfers, not Xendit payouts. Once the required quorum approves, the transaction
 locks the group wallet and requester's active personal account, then debits the
 group and credits that account atomically. Group withdrawal requests do not

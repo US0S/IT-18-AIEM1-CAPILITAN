@@ -47,6 +47,11 @@ export class AccountsController {
     return this.xenditService.syncCashIn(referenceNo, request.user);
   }
 
+  @Post('me/cash-out/reconcile')
+  reconcileCashOuts(@Req() request: Request & { user: AuthenticatedUser }) {
+    return this.xenditService.reconcileCashOuts(request.user);
+  }
+
   @Post(':id/cash-in')
   cashIn(
     @Param('id', ParseIntPipe) accountId: number,

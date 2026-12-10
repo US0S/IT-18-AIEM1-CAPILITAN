@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { config as loadEnv } from 'dotenv';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../generated/prisma/client';
-import { hashPassword } from '../auth/password';
+import { upsertBootstrapAdmin } from '../auth/admin-bootstrap';
 
 loadEnv({
   path: [resolve(process.cwd(), '../.env'), resolve(process.cwd(), '.env')],
@@ -21,20 +21,12 @@ async function bootstrapAdmin() {
 
   const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
   try {
-    const activeAdmin = await prisma.user.count({ where: { role: 'admin', isActive: true } });
-    if (activeAdmin > 0) {
-      throw new Error('An active administrator already exists');
-    }
-    const user = await prisma.user.create({
-      data: {
-        fullName,
-        email,
-        passwordHash: await hashPassword(password),
-        role: 'admin',
-      },
-      select: { id: true, email: true, role: true },
-    });
-    console.info(`Bootstrapped administrator "${user.email}" (${user.id}).`);
+    await prisma.$transaction((tx) =>
+      upsertBootstrapAdmin(tx, { email, fullName, password }),
+    );
+    console.info(
+      'Administrator credentials and personal account synchronized.',
+    );
   } finally {
     await prisma.$disconnect();
   }

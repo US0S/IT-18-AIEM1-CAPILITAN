@@ -6,7 +6,14 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { AuthenticatedUser } from '../auth/auth.types';
+import {
+  hasListQuery,
+  listPage,
+  normalizeListQuery,
+  type ListQuery,
+} from '../common/list-query';
 import { PrismaService } from '../prisma/prisma.service';
+import { Prisma } from '../generated/prisma/client';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
 import type {
   TransactionDetailDto,
@@ -19,7 +26,7 @@ export class TransactionsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async create(input: CreateTransactionDto, requester: AuthenticatedUser) {
-    if (requester.role === 'admin') {
+    if (requester.role.toLowerCase() === 'admin') {
       throw new ForbiddenException('Administrators cannot create ledger entries');
     }
     if (
@@ -74,27 +81,113 @@ export class TransactionsService {
     });
   }
 
-  findAll(requester: AuthenticatedUser) {
-    return this.prisma.transaction.findMany({
-      where:
-        requester.role === 'admin'
-          ? undefined
-          : {
-              OR: [
-                {
-                  group: {
-                    members: { some: { userId: requester.id } },
-                  },
+  async findAll(requester: AuthenticatedUser, query: ListQuery = {}) {
+    const isAdmin = requester.role.toLowerCase() === 'admin';
+    const accessFilter: Prisma.TransactionWhereInput | undefined = isAdmin
+      ? undefined
+      : {
+          OR: [
+            { group: { members: { some: { userId: requester.id } } } },
+            { account: { userId: requester.id } },
+            { groupId: null, vault: { userId: requester.id } },
+          ],
+        };
+    const include = {
+      withdrawalRequest: { select: { purpose: true } },
+      contribution: { select: { title: true } },
+      ...(isAdmin
+        ? {
+          account: {
+            select: {
+              user: {
+                select: {
+                  fullName: true,
+                  firstName: true,
+                  lastName: true,
+                  nickname: true,
+                  email: true,
                 },
-                { account: { userId: requester.id } },
-                {
-                  groupId: null,
-                  vault: { userId: requester.id },
-                },
-              ],
+              },
             },
-      orderBy: { createdAt: 'desc' },
-    });
+          },
+          group: { select: { id: true, name: true } },
+        }
+        : {}),
+    };
+
+    if (!hasListQuery(query)) {
+      return this.prisma.transaction.findMany({
+        where: accessFilter,
+        include,
+        orderBy: { createdAt: 'desc' },
+      });
+    }
+
+    const { page, limit, skip, search } = normalizeListQuery(query);
+    const clauses: Prisma.TransactionWhereInput[] = [];
+    if (accessFilter) clauses.push(accessFilter);
+    if (query.type?.trim()) {
+      clauses.push({
+        type: { contains: query.type.trim(), mode: 'insensitive' },
+      });
+    }
+    if (query.status?.trim()) {
+      const status = query.status.trim().toUpperCase();
+      const statusFilters: Record<string, Prisma.TransactionWhereInput[]> = {
+        COMPLETED: [
+          { paymentStatus: 'COMPLETED' },
+          { paymentStatus: null, status: 'success' },
+        ],
+        PENDING: [
+          { paymentStatus: 'PENDING' },
+          { paymentStatus: null, status: 'pending' },
+        ],
+        FAILED: [
+          { paymentStatus: 'FAILED' },
+          { paymentStatus: 'REVERSED' },
+          { paymentStatus: null, status: 'failed' },
+        ],
+      };
+      const statusClause = statusFilters[status] ?? [];
+      if (statusClause.length === 0) {
+        throw new BadRequestException('status must be COMPLETED, PENDING, or FAILED');
+      }
+      clauses.push({ OR: statusClause });
+    }
+    if (query.scope?.trim()) {
+      const scope = query.scope.trim().toUpperCase();
+      if (scope === 'PERSONAL') clauses.push({ groupId: null });
+      else if (scope === 'GROUP') clauses.push({ groupId: { not: null } });
+      else throw new BadRequestException('scope must be PERSONAL or GROUP');
+    }
+    if (search) {
+      const searchConditions: Prisma.TransactionWhereInput[] = [
+        { type: { contains: search, mode: 'insensitive' } },
+        { referenceNo: { contains: search, mode: 'insensitive' } },
+        { withdrawalRequest: { purpose: { contains: search, mode: 'insensitive' } } },
+        { contribution: { title: { contains: search, mode: 'insensitive' } } },
+        { group: { name: { contains: search, mode: 'insensitive' } } },
+        { account: { user: { fullName: { contains: search, mode: 'insensitive' } } } },
+        { account: { user: { nickname: { contains: search, mode: 'insensitive' } } } },
+      ];
+      const amount = Number(search);
+      if (Number.isFinite(amount)) searchConditions.push({ amount });
+      clauses.push({ OR: searchConditions });
+    }
+    const where: Prisma.TransactionWhereInput = clauses.length
+      ? { AND: clauses }
+      : {};
+    const [items, total] = await Promise.all([
+      this.prisma.transaction.findMany({
+        where,
+        include,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.transaction.count({ where }),
+    ]);
+    return listPage(items, total, page, limit);
   }
 
   async findOne(id: number, requester: AuthenticatedUser) {
@@ -108,9 +201,24 @@ export class TransactionsService {
     const item = await this.prisma.transaction.findUnique({
       where: { id },
       include: {
-        account: { select: { userId: true, accountNumber: true } },
+        account: {
+          select: {
+            userId: true,
+            accountNumber: true,
+            user: {
+              select: {
+                fullName: true,
+                firstName: true,
+                lastName: true,
+                nickname: true,
+                email: true,
+              },
+            },
+          },
+        },
         group: {
           select: {
+            id: true,
             name: true,
             members: {
               where: { userId: requester.id },
@@ -127,7 +235,8 @@ export class TransactionsService {
     let accountOwner = false;
     let groupMember = false;
     let vaultOwner = false;
-    if (requester.role !== 'admin') {
+    const isAdmin = requester.role.toLowerCase() === 'admin';
+    if (!isAdmin) {
       accountOwner = item.account?.userId === requester.id;
       groupMember =
         item.group?.members.some((member) => member.userId === requester.id) ??
@@ -154,13 +263,22 @@ export class TransactionsService {
       idempotencyKey: item.idempotencyKey,
       createdAt: item.createdAt,
       accountOrWalletName:
-        item.group?.name ?? (item.account ? 'Personal Account' : null),
+        item.group?.name ??
+        (item.account
+          ? isAdmin && item.account.user
+            ? `Personal Account · ${this.userName(item.account.user)}`
+            : 'Personal Account'
+          : null),
+      userName: item.account?.user && (isAdmin || accountOwner)
+        ? this.userName(item.account.user)
+        : null,
+      groupName: item.group?.name ?? null,
       accountNumber:
-        requester.role === 'admin' || accountOwner
+        isAdmin || accountOwner
           ? (item.account?.accountNumber ?? null)
           : null,
       vaultName:
-        requester.role === 'admin' || vaultOwner
+        isAdmin || vaultOwner
           ? (item.vault?.name ?? null)
           : null,
       purposeOrDescription:
@@ -202,6 +320,19 @@ export class TransactionsService {
       withdrawal: 'GROUP_WITHDRAWAL',
     };
     return types[type] ?? type.toUpperCase();
+  }
+
+  private userName(user: {
+    fullName: string;
+    firstName: string | null;
+    lastName: string | null;
+    nickname: string | null;
+  }) {
+    return (
+      user.nickname ||
+      [user.firstName, user.lastName].filter(Boolean).join(' ') ||
+      user.fullName
+    );
   }
 
   private normalizeStatus(

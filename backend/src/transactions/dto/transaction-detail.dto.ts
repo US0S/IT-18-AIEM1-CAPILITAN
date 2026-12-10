@@ -10,6 +10,8 @@ export interface TransactionDetailDto {
   idempotencyKey: string | null;
   createdAt: Date;
   accountOrWalletName: string | null;
+  userName: string | null;
+  groupName: string | null;
   accountNumber: string | null;
   vaultName: string | null;
   purposeOrDescription: string | null;

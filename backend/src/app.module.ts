@@ -16,6 +16,7 @@ import { AuditlogsModule } from './auditlogs/auditlogs.module';
 import { XenditModule } from './xendit/xendit.module';
 import { SavingsvaultsModule } from './savingsvaults/savingsvaults.module';
 import { ReceiptsModule } from './receipts/receipts.module';
+import { AdminModule } from './admin/admin.module';
 
 function validateEnvironment(config: Record<string, unknown>) {
   const getValue = (name: string) => {
@@ -63,6 +64,24 @@ function validateEnvironment(config: Record<string, unknown>) {
     throw new Error('NODE_ENV must be development, test, or production');
   }
 
+  for (const name of [
+    'SEED_DEMO_DATA',
+    'XENDIT_SANDBOX_AUTO_SETTLE',
+    'BOOTSTRAP_ADMIN_ON_STARTUP',
+  ]) {
+    const value = getValue(name);
+    if (value && !['true', 'false'].includes(value.toLowerCase())) {
+      throw new Error(`${name} must be true or false`);
+    }
+  }
+
+  if (
+    nodeEnvironment === 'production' &&
+    getValue('BOOTSTRAP_ADMIN_ON_STARTUP')?.toLowerCase() === 'true'
+  ) {
+    throw new Error('BOOTSTRAP_ADMIN_ON_STARTUP is only allowed in development');
+  }
+
   for (const name of ['FRONTEND_URL', 'BACKEND_URL']) {
     const value = getValue(name);
     if (!value) continue;
@@ -72,11 +91,6 @@ function validateEnvironment(config: Record<string, unknown>) {
     } catch {
       throw new Error(`${name} must be a valid HTTP(S) URL`);
     }
-  }
-
-  const seedDemoData = getValue('SEED_DEMO_DATA');
-  if (seedDemoData && !['true', 'false'].includes(seedDemoData.toLowerCase())) {
-    throw new Error('SEED_DEMO_DATA must be true or false');
   }
 
   const xenditApiUrl = getValue('XENDIT_API_URL');
@@ -116,6 +130,7 @@ function validateEnvironment(config: Record<string, unknown>) {
     XenditModule,
     SavingsvaultsModule,
     ReceiptsModule,
+    AdminModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -7,6 +7,7 @@ import {
   Patch,
   Post,
   Put,
+  Query,
   Req,
 } from '@nestjs/common';
 import { Request } from 'express';
@@ -16,6 +17,7 @@ import { UpdateUserDto } from './dto/update-user.dto';
 import { Roles } from '../auth/roles.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { UpdateProfileDto } from './dto/update-profile.dto';
+import type { ListQuery } from '../common/list-query';
 
 type AuthenticatedRequest = Request & { user: AuthenticatedUser };
 
@@ -25,14 +27,17 @@ export class UsersController {
 
   @Roles('admin')
   @Post()
-  create(@Body() createUserDto: CreateUserDto) {
-    return this.usersService.create(createUserDto);
+  create(
+    @Body() createUserDto: CreateUserDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.usersService.createByAdmin(request.user.id, createUserDto);
   }
 
   @Roles('admin')
   @Get()
-  findAll() {
-    return this.usersService.findAll();
+  findAll(@Query() query: ListQuery) {
+    return this.usersService.findAll(query);
   }
 
   @Get(':id')
@@ -59,8 +64,9 @@ export class UsersController {
   setStatus(
     @Param('id') id: string,
     @Body('isActive') isActive: boolean,
+    @Req() request: AuthenticatedRequest,
   ) {
-    return this.usersService.setStatus(+id, isActive);
+    return this.usersService.setStatus(+id, isActive, request.user);
   }
 
   @Patch(':id')
@@ -74,7 +80,7 @@ export class UsersController {
 
   @Roles('admin')
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.usersService.remove(+id);
+  remove(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
+    return this.usersService.remove(+id, request.user);
   }
 }

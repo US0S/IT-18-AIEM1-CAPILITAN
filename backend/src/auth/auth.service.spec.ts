@@ -6,6 +6,7 @@ import {
   createMockPrismaService,
 } from '../common/testing/test-mocks';
 import { ConfigService } from '@nestjs/config';
+import { ForbiddenException } from '@nestjs/common';
 import { hashPassword } from './password';
 import { AuthService } from './auth.service';
 
@@ -170,5 +171,127 @@ describe('AuthService', () => {
     });
 
     expect(first.accessToken).not.toEqual(second.accessToken);
+  });
+
+  it('returns a reactivation prompt for a correctly authenticated self-deactivated member', async () => {
+    const password = 'Test-only-password-123!';
+    prisma.user.findUnique.mockResolvedValue({
+      id: 11,
+      email: 'member@example.com',
+      role: 'member',
+      isActive: false,
+      passwordHash: await hashPassword(password),
+    });
+    prisma.auditLog.findFirst.mockResolvedValue({
+      action: 'SELF_DEACTIVATE_ACCOUNT',
+    });
+
+    await expect(
+      service.login({ email: 'member@example.com', password }),
+    ).resolves.toMatchObject({
+      requiresReactivation: true,
+      email: 'member@example.com',
+    });
+    expect(prisma.revokedToken.create).not.toHaveBeenCalled();
+  });
+
+  it('does not allow a member to self-reactivate after admin deactivation', async () => {
+    const password = 'Test-only-password-123!';
+    prisma.user.findUnique.mockResolvedValue({
+      id: 12,
+      email: 'suspended@example.com',
+      role: 'member',
+      isActive: false,
+      passwordHash: await hashPassword(password),
+    });
+    prisma.auditLog.findFirst.mockResolvedValue({
+      action: 'ADMIN_DEACTIVATE_USER',
+    });
+
+    await expect(
+      service.login({ email: 'suspended@example.com', password }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('reactivates a self-deactivated account with a new session and audit record', async () => {
+    const password = 'Test-only-password-123!';
+    const user = {
+      id: 13,
+      email: 'reactivate@example.com',
+      role: 'member',
+      isActive: false,
+      passwordHash: await hashPassword(password),
+      fullName: 'Test Member',
+      firstName: 'Test',
+      lastName: 'Member',
+      nickname: 'Tester',
+    };
+    prisma.user.findUnique.mockResolvedValue(user);
+    prisma.user.update.mockResolvedValue({ ...user, isActive: true });
+    prisma.auditLog.findFirst
+      .mockResolvedValueOnce({ action: 'SELF_DEACTIVATE_ACCOUNT' })
+      .mockResolvedValueOnce(null);
+
+    const result = await service.reactivateSelf({
+      email: user.email,
+      password,
+    });
+
+    expect(result.accessToken.split('.')).toHaveLength(3);
+    expect(result.user).toMatchObject({ id: 13, role: 'member' });
+    expect(prisma.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { isActive: true } }),
+    );
+    expect(prisma.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'SELF_REACTIVATE_ACCOUNT',
+          entityId: 13,
+        }),
+      }),
+    );
+  });
+
+  it('self-deactivation revokes the active token and appends an audit record', async () => {
+    const password = 'Test-only-password-123!';
+    const user = {
+      id: 14,
+      email: 'deactivate@example.com',
+      role: 'member',
+      isActive: true,
+      passwordHash: await hashPassword(password),
+      fullName: 'Test Member',
+      firstName: 'Test',
+      lastName: 'Member',
+      nickname: 'Tester',
+    };
+    prisma.user.findUnique.mockResolvedValue(user);
+    const { accessToken } = await service.login({
+      email: user.email,
+      password,
+    });
+
+    await expect(
+      service.deactivateSelf(14, password, `Bearer ${accessToken}`),
+    ).resolves.toMatchObject({ message: 'Your account has been deactivated' });
+    expect(prisma.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { isActive: false } }),
+    );
+    expect(prisma.revokedToken.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          userId: 14,
+          jti: expect.any(String),
+        }),
+      }),
+    );
+    expect(prisma.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'SELF_DEACTIVATE_ACCOUNT',
+          entityId: 14,
+        }),
+      }),
+    );
   });
 });

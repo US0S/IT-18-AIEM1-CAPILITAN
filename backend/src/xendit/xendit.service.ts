@@ -418,13 +418,80 @@ export class XenditService {
       }
     }
 
-    await this.submitPayout(ledger, {
+    const payout = await this.submitPayout(ledger, {
       ...destination,
     });
+    await this.reconcileCashOutStatus(
+      ledger.id,
+      requester.id,
+      this.stringValue(payout.status),
+      this.isSandboxAutoSettleEnabled(),
+      'cash_out_submission',
+    );
     const updated = await this.prisma.transaction.findUniqueOrThrow({
       where: { id: ledger.id },
     });
     return this.toPaymentResponse(updated);
+  }
+
+  async reconcileCashOuts(requester: AuthenticatedUser) {
+    if (requester.role.toLowerCase() === 'admin') {
+      throw new ForbiddenException('Administrators cannot reconcile personal payouts');
+    }
+
+    const accounts = await this.prisma.account.findMany({
+      where: { userId: requester.id },
+      select: { id: true },
+    });
+    const accountIds = accounts.map((account) => account.id);
+    if (!accountIds.length) {
+      return {
+        reconciled: 0,
+        pending: 0,
+        sandboxAutoSettle: this.isSandboxAutoSettleEnabled(),
+      };
+    }
+
+    const pending = await this.prisma.transaction.findMany({
+      where: {
+        accountId: { in: accountIds },
+        type: 'cash_out',
+        paymentStatus: PaymentStatus.PENDING,
+      },
+      select: { id: true, providerId: true },
+    });
+    let reconciled = 0;
+    for (const transaction of pending) {
+      if (!transaction.providerId) continue;
+      const payout = await this.request(
+        `/v2/payouts/${encodeURIComponent(transaction.providerId)}`,
+        { method: 'GET' },
+      );
+      if (
+        await this.reconcileCashOutStatus(
+          transaction.id,
+          requester.id,
+          this.stringValue(payout.status),
+          this.isSandboxAutoSettleEnabled(),
+          'cash_out_reconciliation',
+        )
+      ) {
+        reconciled += 1;
+      }
+    }
+
+    const stillPending = await this.prisma.transaction.count({
+      where: {
+        accountId: { in: accountIds },
+        type: 'cash_out',
+        paymentStatus: PaymentStatus.PENDING,
+      },
+    });
+    return {
+      reconciled,
+      pending: stillPending,
+      sandboxAutoSettle: this.isSandboxAutoSettleEnabled(),
+    };
   }
 
   async submitApprovedGroupWithdrawal(requestId: number) {
@@ -655,7 +722,7 @@ export class XenditService {
   private async submitPayout(
     ledger: Prisma.TransactionGetPayload<object>,
     destination: PayoutDestination,
-  ) {
+  ): Promise<ProviderObject> {
     if (!ledger.idempotencyKey || !ledger.referenceNo) {
       throw new BadRequestException(
         'Payout ledger entry is missing idempotency data',
@@ -701,6 +768,124 @@ export class XenditService {
         },
       );
     });
+    return response!;
+  }
+
+  private async reconcileCashOutStatus(
+    transactionId: number,
+    requesterId: number,
+    providerStatusValue: string | undefined,
+    sandboxAutoSettle: boolean,
+    source: 'cash_out_submission' | 'cash_out_reconciliation',
+  ) {
+    const providerStatus = providerStatusValue?.toUpperCase();
+    const completedByProvider = ['SUCCEEDED', 'COMPLETED'].includes(
+      providerStatus ?? '',
+    );
+    const failedByProvider = ['FAILED', 'REJECTED', 'CANCELLED'].includes(
+      providerStatus ?? '',
+    );
+    const reversedByProvider = providerStatus === 'REVERSED';
+    const acceptedForSandbox = sandboxAutoSettle &&
+      ['ACCEPTED', 'PENDING', 'PROCESSING', 'IN_PROGRESS'].includes(
+        providerStatus ?? '',
+      );
+    if (
+      !completedByProvider &&
+      !failedByProvider &&
+      !reversedByProvider &&
+      !acceptedForSandbox
+    ) {
+      return false;
+    }
+
+    return await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "transactions" WHERE "id" = ${transactionId} FOR UPDATE`;
+      const ledger = await tx.transaction.findUniqueOrThrow({
+        where: { id: transactionId },
+      });
+      if (
+        ledger.type !== 'cash_out' ||
+        ledger.paymentStatus !== PaymentStatus.PENDING ||
+        !ledger.accountId
+      ) {
+        return false;
+      }
+      const account = await tx.account.findUniqueOrThrow({
+        where: { id: ledger.accountId },
+        select: { userId: true },
+      });
+      if (account.userId !== requesterId) {
+        throw new ForbiddenException(
+          'You can only reconcile your own cash-out transactions',
+        );
+      }
+
+      if (failedByProvider || reversedByProvider) {
+        const actorId = await this.refundLedger(tx, ledger);
+        const nextStatus = reversedByProvider
+          ? PaymentStatus.REVERSED
+          : PaymentStatus.FAILED;
+        await tx.transaction.update({
+          where: { id: ledger.id },
+          data: {
+            paymentStatus: nextStatus,
+            status: 'failed',
+            statusNote: `Xendit payout status: ${providerStatus}.`,
+          },
+        });
+        await this.appendAudit(
+          tx,
+          actorId,
+          reversedByProvider
+            ? 'cash_out.reconciled_reversed'
+            : 'cash_out.reconciled_failed',
+          'Transaction',
+          ledger.id,
+          { referenceNo: ledger.referenceNo!, providerStatus, source },
+        );
+        return true;
+      }
+
+      await tx.transaction.update({
+        where: { id: ledger.id },
+        data: {
+          paymentStatus: PaymentStatus.COMPLETED,
+          status: 'success',
+          statusNote: null,
+        },
+      });
+      await this.appendAudit(
+        tx,
+        account.userId,
+        'CASH_OUT_COMPLETED',
+        'Transaction',
+        ledger.id,
+        {
+          referenceNo: ledger.referenceNo!,
+          providerStatus: providerStatus ?? 'ACCEPTED',
+          settlementMode: acceptedForSandbox
+            ? 'sandbox_auto_settle'
+            : 'provider_confirmed',
+          source,
+        },
+      );
+      return true;
+    });
+  }
+
+  private isSandboxAutoSettleEnabled() {
+    const nodeEnvironment =
+      this.config.get<string>('NODE_ENV') ?? 'development';
+    const autoSettle = this.config
+      .get<string>('XENDIT_SANDBOX_AUTO_SETTLE')
+      ?.toLowerCase();
+    const secret = this.config.get<string>('XENDIT_SECRET_KEY');
+    return (
+      nodeEnvironment !== 'production' &&
+      autoSettle === 'true' &&
+      secret?.startsWith('xnd_development_') === true
+    );
   }
 
   private async request(
