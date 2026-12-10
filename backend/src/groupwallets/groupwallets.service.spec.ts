@@ -83,6 +83,57 @@ describe('GroupwalletsService', () => {
     ]);
   });
 
+  it('provides administrators with wallet roster and financial activity aggregates', async () => {
+    prisma.groupWallet.findUnique.mockResolvedValue({
+      id: 8,
+      ownerId: 7,
+      name: 'Student Council',
+      balance: { toFixed: () => '900.00' },
+      status: 'active',
+      approvalsRequired: 3,
+      owner: { fullName: 'Group Owner', firstName: 'Group', lastName: 'Owner', nickname: null },
+      members: [
+        {
+          id: 1,
+          userId: 7,
+          role: 'owner',
+          user: {
+            id: 7,
+            fullName: 'Group Owner',
+            firstName: 'Group',
+            lastName: 'Owner',
+            nickname: null,
+            email: 'owner@example.com',
+            role: 'member',
+            isActive: true,
+          },
+        },
+      ],
+      _count: { members: 1 },
+      transactions: [],
+    });
+    prisma.transaction.aggregate
+      .mockResolvedValueOnce({ _sum: { amount: { toFixed: () => '1200.00' } } })
+      .mockResolvedValueOnce({ _sum: { amount: { toFixed: () => '300.00' } } });
+
+    await expect(
+      service.adminOverview(8, {
+        id: 1,
+        email: 'admin@example.com',
+        role: 'admin',
+      }),
+    ).resolves.toMatchObject({
+      ownerName: 'Group Owner',
+      totalMembers: 1,
+      approvalsRequired: 0,
+      configuredApprovalsRequired: 3,
+      totalContributions: '1200.00',
+      totalWithdrawals: '300.00',
+      members: [{ user: { email: 'owner@example.com', isActive: true } }],
+    });
+    expect(prisma.transaction.aggregate).toHaveBeenCalledTimes(2);
+  });
+
   it('updates group settings for the owner and appends an audit record', async () => {
     const wallet = {
       id: 8,

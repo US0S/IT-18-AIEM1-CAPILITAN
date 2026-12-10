@@ -50,10 +50,22 @@ export const useAccountsStore = defineStore('accounts', () => {
   }
 
   async function cashOut(accountId: number, input: CashOutInput) {
+    const idempotencyKey = globalThis.crypto?.randomUUID?.();
+    if (!idempotencyKey) {
+      throw new Error('Secure UUID generation is not available in this runtime');
+    }
     return await api<PaymentResult>(`/accounts/${accountId}/cash-out`, {
       method: 'POST',
       body: input,
+      headers: { 'Idempotency-Key': idempotencyKey },
     });
+  }
+
+  async function reconcileCashOuts() {
+    return await api<{ reconciled: number; pending: number; sandboxAutoSettle: boolean }>(
+      '/accounts/me/cash-out/reconcile',
+      { method: 'POST' },
+    );
   }
 
   return {
@@ -64,5 +76,6 @@ export const useAccountsStore = defineStore('accounts', () => {
     cashIn,
     syncCashIn,
     cashOut,
+    reconcileCashOuts,
   };
 });

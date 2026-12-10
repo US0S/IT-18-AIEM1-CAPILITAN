@@ -7,24 +7,57 @@ const email = ref('');
 const password = ref('');
 const submitting = ref(false);
 const errorMessage = ref('');
+const reactivationMessage = ref('');
 
 async function submit() {
   submitting.value = true;
   errorMessage.value = '';
+  reactivationMessage.value = '';
   try {
-    await auth.login({ email: email.value, password: password.value });
-    const redirect = route.query.redirect;
-    await navigateTo(
-      typeof redirect === 'string' && redirect.startsWith('/')
-        ? redirect
-        : '/dashboard',
-    );
+    const result = await auth.login({
+      email: email.value,
+      password: password.value,
+    });
+    if ('requiresReactivation' in result) {
+      reactivationMessage.value = result.message;
+      return;
+    }
+    await finishSignIn();
   } catch (error) {
     errorMessage.value =
       error instanceof Error ? error.message : 'Sign-in failed. Check your credentials.';
   } finally {
     submitting.value = false;
   }
+}
+
+async function reactivate() {
+  submitting.value = true;
+  errorMessage.value = '';
+  try {
+    await auth.reactivate({ email: email.value, password: password.value });
+    await finishSignIn();
+  } catch (error) {
+    errorMessage.value =
+      error instanceof Error ? error.message : 'Could not reactivate this account.';
+  } finally {
+    submitting.value = false;
+  }
+}
+
+async function finishSignIn() {
+    const redirect = route.query.redirect;
+    if (auth.user?.role.toLowerCase() === 'admin') {
+      await navigateTo('/admin');
+      return;
+    }
+    await navigateTo(
+      typeof redirect === 'string' &&
+        redirect.startsWith('/') &&
+        !redirect.startsWith('//')
+        ? redirect
+        : '/dashboard',
+    );
 }
 </script>
 
@@ -47,6 +80,21 @@ async function submit() {
         {{ submitting ? 'Signing in…' : 'Sign in' }}
       </button>
     </form>
+    <div
+      v-if="reactivationMessage"
+      class="mt-4 space-y-3 rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-800"
+      role="status"
+    >
+      <p>{{ reactivationMessage }}</p>
+      <button
+        class="button-primary w-full"
+        :disabled="submitting"
+        type="button"
+        @click="reactivate"
+      >
+        {{ submitting ? 'Reactivating…' : 'Reactivate and sign in' }}
+      </button>
+    </div>
     <p class="mt-6 text-center text-sm text-sage">
       New to NexusBank?
       <NuxtLink class="font-bold text-sea hover:underline" to="/register">Create an account</NuxtLink>

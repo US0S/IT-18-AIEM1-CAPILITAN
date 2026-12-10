@@ -1,4 +1,9 @@
-import type { AuthUser, LoginResponse, RegisterInput } from '~/types/auth';
+import type {
+  AuthUser,
+  LoginResponse,
+  LoginResult,
+  RegisterInput,
+} from '~/types/auth';
 
 export const useAuthStore = defineStore('auth', () => {
   const config = useRuntimeConfig();
@@ -20,12 +25,32 @@ export const useAuthStore = defineStore('auth', () => {
   const api = useApi();
 
   async function login(input: { email: string; password: string }) {
-    const result = await api<LoginResponse>('/auth/login', {
+    const result = await api<LoginResult>('/auth/login', {
+      method: 'POST',
+      body: input,
+    });
+    if (!('requiresReactivation' in result)) {
+      token.value = result.accessToken;
+      user.value = result.user;
+    }
+    return result;
+  }
+
+  async function reactivate(input: { email: string; password: string }) {
+    const result = await api<LoginResponse>('/auth/reactivate-self', {
       method: 'POST',
       body: input,
     });
     token.value = result.accessToken;
     user.value = result.user;
+    return result;
+  }
+
+  async function deactivateSelf(currentPassword: string) {
+    return await api<{ message: string }>('/auth/deactivate-self', {
+      method: 'POST',
+      body: { currentPassword },
+    });
   }
 
   async function register(input: RegisterInput) {
@@ -56,5 +81,15 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null;
   }
 
-  return { token, user, isAuthenticated, login, register, logout, clearSession };
+  return {
+    token,
+    user,
+    isAuthenticated,
+    login,
+    reactivate,
+    deactivateSelf,
+    register,
+    logout,
+    clearSession,
+  };
 });

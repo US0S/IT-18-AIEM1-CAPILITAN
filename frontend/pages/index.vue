@@ -1,9 +1,20 @@
 <script setup lang="ts">
 const auth = useAuthStore();
+const route = useRoute();
+const accountDeactivated = computed(
+  () => route.query.accountDeactivated === '1',
+);
 </script>
 
 <template>
   <div class="landing">
+    <div
+      v-if="accountDeactivated"
+      class="container mb-5 rounded-xl border border-green-200 bg-green-50 p-4 text-sm font-medium text-green-800"
+      role="status"
+    >
+      Your account has been deactivated and you have been signed out.
+    </div>
     <section class="hero container">
       <div class="hero-copy">
         <p class="eyebrow">A NEW WAY TO MANAGE GROUP FUNDS</p>
@@ -13,8 +24,13 @@ const auth = useAuthStore();
           collect and track shared money in one clear place.
         </p>
         <div class="hero-actions">
-          <NuxtLink class="btn hero-action" :to="auth.isAuthenticated ? '/dashboard' : '/register'">
-            {{ auth.isAuthenticated ? 'Go to dashboard' : 'Get Started' }} <span aria-hidden="true">→</span>
+          <NuxtLink
+            class="btn hero-action"
+            :to="auth.isAuthenticated
+              ? auth.user?.role.toUpperCase() === 'ADMIN' ? '/admin' : '/dashboard'
+              : '/register'"
+          >
+            {{ auth.isAuthenticated ? auth.user?.role.toUpperCase() === 'ADMIN' ? 'Open admin overview' : 'Go to dashboard' : 'Get Started' }} <span aria-hidden="true">→</span>
           </NuxtLink>
           <a class="explore-link" href="#features">Explore NexusBank</a>
         </div>

@@ -26,6 +26,12 @@ const pendingCashInKey = 'nexusbank-pending-cash-in';
 const checkoutUrl = computed(
   () => result.value?.invoiceUrl ?? result.value?.paymentAction?.url ?? null,
 );
+const payoutChannelName = computed(() => ({
+  PH_GCASH: 'GCash',
+  PH_PAYMAYA: 'Maya',
+  PH_BDO: 'BDO',
+  PH_BPI: 'BPI',
+})[payoutChannel.value]);
 
 async function loadAccounts() {
   loading.value = true;
@@ -72,6 +78,14 @@ async function submit() {
         amount: value,
         channelCode: payoutChannel.value,
         accountHolderName: accountHolderName.value.trim(),
+      });
+      await Promise.all([
+        accountsStore.fetchAccounts(),
+        transactionsStore.fetchTransactions(),
+      ]).catch((error: unknown) => {
+        errorMessage.value = error instanceof Error
+          ? `Cash-out submitted, but account or transaction details could not refresh: ${error.message}`
+          : 'Cash-out submitted, but account or transaction details could not refresh.';
       });
     }
     if (props.flow === 'cash-in') {
@@ -197,10 +211,32 @@ onMounted(async () => {
       <p v-if="errorMessage" class="rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">
         {{ errorMessage }}
       </p>
-      <div v-if="result" class="rounded-lg bg-green-50 p-4 text-sm text-green-800" role="status">
-        <p class="font-semibold">{{ flow === 'cash-in' ? 'Cash-in request created.' : 'Cash-out request submitted.' }}</p>
+      <div
+        v-if="result"
+        class="rounded-lg p-4 text-sm"
+        role="status"
+        :class="result.paymentStatus === 'COMPLETED'
+          ? 'bg-green-50 text-green-800'
+          : result.paymentStatus === 'PENDING'
+            ? 'bg-amber-50 text-amber-800'
+            : 'bg-red-50 text-red-800'"
+      >
+        <p class="font-semibold">
+          {{ flow === 'cash-in'
+            ? 'Cash-in request created.'
+            : result.paymentStatus === 'COMPLETED'
+              ? `Cash-out completed! ${formatPhp(Number(amount))} has been disbursed via ${payoutChannelName}.`
+              : result.paymentStatus === 'PENDING'
+                ? 'Cash-out submitted and is waiting for Xendit payout confirmation.'
+                : `Cash-out status: ${result.paymentStatus}.` }}
+        </p>
         <p v-if="result.referenceNo" class="mt-1">Reference: {{ result.referenceNo }}</p>
         <p class="mt-1">Payment status: {{ result.paymentStatus }}</p>
+        <NuxtLink
+          v-if="flow === 'cash-out'"
+          class="mt-3 inline-flex font-semibold underline"
+          to="/transactions"
+        >View transactions</NuxtLink>
         <button
           v-if="flow === 'cash-in' && checkoutUrl"
           class="mt-3 inline-flex rounded-full bg-primary px-4 py-2 font-semibold text-white hover:bg-primary-hover"

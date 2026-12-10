@@ -118,6 +118,228 @@ describe('XenditService', () => {
     }
   });
 
+  it('auto-settles an accepted payout only with explicit sandbox configuration', async () => {
+    configMock.get.mockImplementation((key: string) => {
+      const values: Record<string, string> = {
+        XENDIT_SECRET_KEY: 'xnd_development_test-secret',
+        XENDIT_API_URL: 'https://api.xendit.co',
+        NODE_ENV: 'development',
+        XENDIT_SANDBOX_AUTO_SETTLE: 'true',
+        PAYOUT_IDEMPOTENCY_HMAC_KEY: 'test-payout-fingerprint-key',
+      };
+      return values[key];
+    });
+    const pending = {
+      id: 41,
+      referenceNo: 'CO-test',
+      type: 'cash_out',
+      amount: new Prisma.Decimal(100),
+      paymentStatus: PaymentStatus.PENDING,
+      accountId: 3,
+      providerId: 'po-test',
+    };
+    const completed = {
+      ...pending,
+      paymentStatus: PaymentStatus.COMPLETED,
+      status: 'success',
+    };
+    prisma.user.findUnique.mockResolvedValue({
+      nickname: 'Member',
+      firstName: 'Test',
+      lastName: 'Member',
+      fullName: 'Test Member',
+      contactNumber: '09171234567',
+    });
+    prisma.transaction.findUnique.mockResolvedValue(null);
+    prisma.account.findUnique.mockResolvedValue({
+      id: 3,
+      userId: 7,
+      balance: new Prisma.Decimal(500),
+      status: 'active',
+    });
+    prisma.account.findUniqueOrThrow.mockResolvedValue({ id: 3, userId: 7 });
+    prisma.transaction.create.mockResolvedValue({
+      ...pending,
+      paymentStatus: PaymentStatus.PENDING,
+      idempotencyKey: 'cash-out-test-key',
+    });
+    prisma.transaction.findUniqueOrThrow
+      .mockResolvedValueOnce(pending)
+      .mockResolvedValueOnce(completed);
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ id: 'po-test', status: 'ACCEPTED' }), {
+        status: 200,
+      }),
+    );
+
+    try {
+      await expect(
+        service.cashOut(
+          3,
+          100,
+          {
+            amount: 100,
+            channelCode: 'PH_GCASH',
+            accountHolderName: 'Member',
+            accountNumber: '09171234567',
+          },
+          'cash-out-test-key',
+          { id: 7, email: 'member@example.com', role: 'member' },
+        ),
+      ).resolves.toMatchObject({ paymentStatus: PaymentStatus.COMPLETED });
+      expect(prisma.account.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: { balance: { decrement: new Prisma.Decimal(100) } },
+        }),
+      );
+      expect(prisma.transaction.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            paymentStatus: PaymentStatus.COMPLETED,
+            status: 'success',
+          }),
+        }),
+      );
+      expect(prisma.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ action: 'CASH_OUT_COMPLETED' }),
+        }),
+      );
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it('does not auto-settle accepted payouts in production', async () => {
+    configMock.get.mockImplementation((key: string) => {
+      const values: Record<string, string> = {
+        XENDIT_SECRET_KEY: 'xnd_development_test-secret',
+        XENDIT_API_URL: 'https://api.xendit.co',
+        NODE_ENV: 'production',
+        XENDIT_SANDBOX_AUTO_SETTLE: 'true',
+        PAYOUT_IDEMPOTENCY_HMAC_KEY: 'test-payout-fingerprint-key',
+      };
+      return values[key];
+    });
+    const pending = {
+      id: 42,
+      referenceNo: 'CO-production-test',
+      type: 'cash_out',
+      amount: new Prisma.Decimal(100),
+      paymentStatus: PaymentStatus.PENDING,
+      accountId: 3,
+      providerId: 'po-production-test',
+      idempotencyKey: 'cash-out-production-key',
+    };
+    prisma.user.findUnique.mockResolvedValue({
+      fullName: 'Test Member',
+      firstName: 'Test',
+      lastName: 'Member',
+    });
+    prisma.transaction.findUnique.mockResolvedValue(null);
+    prisma.account.findUnique.mockResolvedValue({
+      id: 3,
+      userId: 7,
+      balance: new Prisma.Decimal(500),
+      status: 'active',
+    });
+    prisma.account.findUniqueOrThrow.mockResolvedValue({ id: 3, userId: 7 });
+    prisma.transaction.create.mockResolvedValue(pending);
+    prisma.transaction.findUniqueOrThrow
+      .mockResolvedValueOnce(pending)
+      .mockResolvedValueOnce(pending);
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ id: 'po-production-test', status: 'ACCEPTED' }), {
+        status: 200,
+      }),
+    );
+
+    try {
+      await expect(
+        service.cashOut(
+          3,
+          100,
+          {
+            amount: 100,
+            channelCode: 'PH_GCASH',
+            accountHolderName: 'Member',
+            accountNumber: '09171234567',
+          },
+          'cash-out-production-key',
+          { id: 7, email: 'member@example.com', role: 'member' },
+        ),
+      ).resolves.toMatchObject({ paymentStatus: PaymentStatus.PENDING });
+      expect(prisma.transaction.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            paymentStatus: PaymentStatus.COMPLETED,
+          }),
+        }),
+      );
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it('refunds a pending cash-out when provider reconciliation reports failure', async () => {
+    configMock.get.mockImplementation((key: string) => {
+      const values: Record<string, string> = {
+        XENDIT_SECRET_KEY: 'xnd_development_test-secret',
+        XENDIT_API_URL: 'https://api.xendit.co',
+        NODE_ENV: 'production',
+      };
+      return values[key];
+    });
+    const pending = {
+      id: 43,
+      referenceNo: 'CO-failed-reconcile',
+      type: 'cash_out',
+      amount: new Prisma.Decimal(100),
+      paymentStatus: PaymentStatus.PENDING,
+      accountId: 3,
+      providerId: 'po-failed-reconcile',
+    };
+    prisma.account.findMany.mockResolvedValue([{ id: 3 }]);
+    prisma.transaction.findMany.mockResolvedValue([pending]);
+    prisma.transaction.count.mockResolvedValue(0);
+    prisma.transaction.findUniqueOrThrow.mockResolvedValue(pending);
+    prisma.account.findUniqueOrThrow.mockResolvedValue({ id: 3, userId: 7 });
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({ id: 'po-failed-reconcile', status: 'FAILED' }),
+        { status: 200 },
+      ),
+    );
+
+    try {
+      await expect(
+        service.reconcileCashOuts({
+          id: 7,
+          email: 'member@example.com',
+          role: 'member',
+        }),
+      ).resolves.toMatchObject({ reconciled: 1, pending: 0 });
+      expect(fetch.mock.calls[0][0]).toContain(
+        '/v2/payouts/po-failed-reconcile',
+      );
+      expect(prisma.account.update).toHaveBeenCalledWith({
+        where: { id: 3 },
+        data: { balance: { increment: pending.amount } },
+      });
+      expect(prisma.transaction.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 43 },
+          data: expect.objectContaining({
+            paymentStatus: PaymentStatus.FAILED,
+            status: 'failed',
+          }),
+        }),
+      );
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   it('rejects a provider response that has no usable checkout URL', async () => {
     configMock.get.mockImplementation((key: string) => {
       if (key === 'XENDIT_SECRET_KEY') return 'test-secret';

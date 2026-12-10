@@ -29,6 +29,25 @@ describe('AuditlogsService', () => {
 
     await expect(service.findAll()).resolves.toEqual([]);
     expect(prisma.auditLog.findMany).toHaveBeenCalledWith({
+      select: {
+        id: true,
+        userId: true,
+        action: true,
+        entityType: true,
+        entityId: true,
+        hash: true,
+        createdAt: true,
+        user: {
+          select: {
+            id: true,
+            fullName: true,
+            firstName: true,
+            lastName: true,
+            nickname: true,
+            role: true,
+          },
+        },
+      },
       orderBy: { createdAt: 'desc' },
     });
   });

@@ -37,12 +37,149 @@ export class GroupwalletsService {
   }
 
   async findAll(requester: AuthenticatedUser) {
+    if (requester.role.toLowerCase() === 'admin') {
+      const wallets = await this.prisma.groupWallet.findMany({
+        include: {
+          owner: {
+            select: {
+              fullName: true,
+              firstName: true,
+              lastName: true,
+              nickname: true,
+            },
+          },
+          members: {
+            include: {
+              user: {
+                select: {
+                  fullName: true,
+                  firstName: true,
+                  lastName: true,
+                  nickname: true,
+                  email: true,
+                },
+              },
+            },
+          },
+          _count: { select: { members: true } },
+        },
+        orderBy: { id: 'asc' },
+      });
+      return wallets.map((wallet) => ({
+        ...this.withEffectiveApprovals(wallet),
+        ownerName: this.userName(wallet.owner),
+        totalMembers: wallet._count.members,
+      }));
+    }
+
     const wallets = await this.prisma.groupWallet.findMany({
-      where: requester.role === 'admin' ? undefined : { members: { some: { userId: requester.id } } },
+      where: { members: { some: { userId: requester.id } } },
       include: { members: true },
       orderBy: { id: 'asc' },
     });
     return wallets.map((wallet) => this.withEffectiveApprovals(wallet));
+  }
+
+  async adminOverview(id: number, requester: AuthenticatedUser) {
+    if (requester.role.toLowerCase() !== 'admin') {
+      throw new ForbiddenException('Only administrators can inspect group wallets');
+    }
+    const wallet = await this.prisma.groupWallet.findUnique({
+      where: { id },
+      include: {
+        owner: {
+          select: {
+            fullName: true,
+            firstName: true,
+            lastName: true,
+            nickname: true,
+          },
+        },
+        members: {
+          include: {
+            user: {
+              select: {
+                id: true,
+                fullName: true,
+                firstName: true,
+                lastName: true,
+                nickname: true,
+                email: true,
+                role: true,
+                isActive: true,
+              },
+            },
+          },
+        },
+        _count: { select: { members: true } },
+        transactions: {
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          include: {
+            account: {
+              select: {
+                user: {
+                  select: {
+                    fullName: true,
+                    firstName: true,
+                    lastName: true,
+                    nickname: true,
+                  },
+                },
+              },
+            },
+            contribution: { select: { title: true } },
+            withdrawalRequest: { select: { purpose: true } },
+          },
+        },
+      },
+    });
+    if (!wallet) throw new NotFoundException('Group wallet not found');
+
+    const [contributions, withdrawals] = await Promise.all([
+      this.prisma.transaction.aggregate({
+        where: { groupId: id, type: 'contribution', status: 'success' },
+        _sum: { amount: true },
+      }),
+      this.prisma.transaction.aggregate({
+        where: {
+          groupId: id,
+          type: {
+            in: [
+              'group_cash_out',
+              'group_withdrawal_credit',
+              'group_withdrawal',
+              'withdrawal',
+            ],
+          },
+          status: 'success',
+        },
+        _sum: { amount: true },
+      }),
+    ]);
+
+    return {
+      ...this.withEffectiveApprovals(wallet),
+      ownerName: this.userName(wallet.owner),
+      totalMembers: wallet._count.members,
+      totalContributions: contributions._sum.amount?.toFixed(2) ?? '0.00',
+      totalWithdrawals: withdrawals._sum.amount?.toFixed(2) ?? '0.00',
+      groupTransactions: wallet.transactions.map((transaction) => ({
+        id: transaction.id,
+        type: transaction.type,
+        amount: transaction.amount.toFixed(2),
+        status: transaction.paymentStatus ?? transaction.status,
+        referenceNo: transaction.referenceNo,
+        createdAt: transaction.createdAt,
+        userName: transaction.account
+          ? this.userName(transaction.account.user)
+          : null,
+        purposeOrDescription:
+          transaction.withdrawalRequest?.purpose ??
+          transaction.contribution?.title ??
+          null,
+      })),
+    };
   }
 
   async findOne(id: number, requester: AuthenticatedUser) {
@@ -67,7 +204,7 @@ export class GroupwalletsService {
       },
     });
     if (!item) throw new NotFoundException('Group wallet not found');
-    if (requester.role !== 'admin' && !item.members.some((member) => member.userId === requester.id)) {
+    if (requester.role.toLowerCase() !== 'admin' && !item.members.some((member) => member.userId === requester.id)) {
       throw new ForbiddenException('You must be a wallet member to access this wallet');
     }
     return this.withEffectiveApprovals(item);
@@ -118,7 +255,7 @@ export class GroupwalletsService {
   }
 
   async update(id: number, input: UpdateGroupwalletDto, requester: AuthenticatedUser) {
-    if (requester.role === 'admin') {
+    if (requester.role.toLowerCase() === 'admin') {
       throw new ForbiddenException('Administrators cannot update group wallets');
     }
     try {
@@ -190,6 +327,19 @@ export class GroupwalletsService {
 
   private isCode(error: unknown, code: string) {
     return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+  }
+
+  private userName(user: {
+    nickname?: string | null;
+    firstName?: string | null;
+    lastName?: string | null;
+    fullName: string;
+  }) {
+    return (
+      user.nickname ||
+      [user.firstName, user.lastName].filter(Boolean).join(' ') ||
+      user.fullName
+    );
   }
 
   private withEffectiveApprovals<

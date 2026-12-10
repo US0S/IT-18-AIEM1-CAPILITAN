@@ -4,6 +4,8 @@ import type { LedgerTransaction, TransactionDetail } from '~/types/api';
 definePageMeta({ middleware: 'auth' });
 
 const store = useTransactionsStore();
+const accountsStore = useAccountsStore();
+const auth = useAuthStore();
 const loading = ref(true);
 const errorMessage = ref('');
 const selectedId = ref<number | null>(null);
@@ -12,16 +14,70 @@ const detailLoading = ref(false);
 const detailError = ref('');
 const copiedField = ref('');
 const copyError = ref('');
+const searchQuery = ref('');
+const typeFilter = ref('all');
+const statusFilter = ref<'all' | 'COMPLETED' | 'PENDING' | 'FAILED'>('all');
 let requestSequence = 0;
+
+const transactionTypes = computed(() =>
+  [...new Set(store.transactions.map((transaction) => formatTransactionType(transaction.type)))]
+    .sort((left, right) => left.localeCompare(right)),
+);
+
+const filteredTransactions = computed(() => {
+  const term = searchQuery.value.trim().toLowerCase();
+
+  return store.transactions.filter((transaction) => {
+    const type = formatTransactionType(transaction.type);
+    const status = getStatus(transaction);
+    const matchesType = typeFilter.value === 'all' || type === typeFilter.value;
+    const matchesStatus = statusFilter.value === 'all' || status === statusFilter.value;
+    const user = transaction.account?.user;
+    const searchText = [
+      type,
+      status,
+      transaction.amount,
+      formatPhp(transaction.amount),
+      transaction.referenceNo,
+      transaction.createdAt ? new Date(transaction.createdAt).toLocaleString() : '',
+      transaction.group?.name,
+      user?.fullName,
+      user?.firstName,
+      user?.lastName,
+      user?.nickname,
+      user?.email,
+    ].filter(Boolean).join(' ').toLowerCase();
+
+    return matchesType && matchesStatus && (!term || searchText.includes(term));
+  });
+});
+
+const hasActiveFilters = computed(
+  () => Boolean(searchQuery.value.trim()) || typeFilter.value !== 'all' || statusFilter.value !== 'all',
+);
 
 async function load() {
   loading.value = true;
   errorMessage.value = '';
   try {
-    await store.fetchTransactions();
+    if (auth.user?.role.toLowerCase() !== 'admin') {
+      try {
+        await accountsStore.reconcileCashOuts();
+      } catch (error) {
+        errorMessage.value =
+          error instanceof Error
+            ? `Could not reconcile pending cash-outs: ${error.message}`
+            : 'Could not reconcile pending cash-outs.';
+      }
+    }
+    await Promise.all([
+      store.fetchTransactions(),
+      accountsStore.fetchAccounts(),
+    ]);
   } catch (error) {
-    errorMessage.value =
-      error instanceof Error ? error.message : 'Could not load transactions.';
+    errorMessage.value ||= error instanceof Error
+      ? error.message
+      : 'Could not load transactions.';
   } finally {
     loading.value = false;
   }
@@ -81,6 +137,12 @@ function statusClasses(status: string) {
   return 'bg-red-100 text-red-800';
 }
 
+function resetFilters() {
+  searchQuery.value = '';
+  typeFilter.value = 'all';
+  statusFilter.value = 'all';
+}
+
 async function copyValue(value: string | null, label: string) {
   if (!value) return;
   copyError.value = '';
@@ -118,8 +180,61 @@ onBeforeUnmount(() => {
     <p v-if="errorMessage" class="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">
       {{ errorMessage }}
     </p>
+    <section
+      v-if="!loading"
+      class="panel mb-5 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-[minmax(16rem,1fr)_12rem_12rem_auto]"
+      aria-label="Filter transactions"
+    >
+      <label class="relative block space-y-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        Search transactions
+        <input
+          v-model="searchQuery"
+          class="field mt-1 pr-10 normal-case tracking-normal"
+          placeholder="Search by type, reference, amount, or group..."
+          type="search"
+        >
+        <button
+          v-if="searchQuery"
+          class="absolute right-3 top-7 text-xl leading-none text-slate-400 hover:text-navy"
+          aria-label="Clear search"
+          type="button"
+          @click="searchQuery = ''"
+        >
+          ×
+        </button>
+      </label>
+      <label class="block space-y-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        Type
+        <select v-model="typeFilter" class="field mt-1 normal-case tracking-normal">
+          <option value="all">All Types</option>
+          <option v-for="type in transactionTypes" :key="type" :value="type">{{ type }}</option>
+        </select>
+      </label>
+      <label class="block space-y-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        Status
+        <select v-model="statusFilter" class="field mt-1 normal-case tracking-normal">
+          <option value="all">All Statuses</option>
+          <option value="COMPLETED">Completed</option>
+          <option value="PENDING">Pending</option>
+          <option value="FAILED">Failed</option>
+        </select>
+      </label>
+      <div class="flex items-end">
+        <button
+          class="btn btn-secondary w-full"
+          type="button"
+          :disabled="!hasActiveFilters"
+          @click="resetFilters"
+        >
+          Reset
+        </button>
+      </div>
+      <p class="text-xs text-slate-500 sm:col-span-2 lg:col-span-4" aria-live="polite">
+        Showing {{ filteredTransactions.length }} of {{ store.transactions.length }} transactions
+      </p>
+    </section>
     <p v-if="loading" class="panel p-8 text-slate-600">Loading ledger transactions…</p>
-    <div v-else-if="store.transactions.length" class="panel overflow-hidden">
+    <div v-else-if="filteredTransactions.length" class="panel overflow-hidden">
       <div class="overflow-x-auto">
         <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
           <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -134,7 +249,7 @@ onBeforeUnmount(() => {
           </thead>
           <tbody class="divide-y divide-slate-200">
             <tr
-              v-for="transaction in store.transactions"
+              v-for="transaction in filteredTransactions"
               :key="transaction.id"
               class="cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary"
               tabindex="0"
@@ -166,7 +281,17 @@ onBeforeUnmount(() => {
         </table>
       </div>
     </div>
-    <p v-else class="panel p-8 text-center text-slate-600">No transactions are available yet.</p>
+    <div v-else class="panel p-8 text-center text-slate-600">
+      <p>{{ store.transactions.length ? 'No transactions match these filters.' : 'No transactions are available yet.' }}</p>
+      <button
+        v-if="store.transactions.length && hasActiveFilters"
+        class="mt-3 text-sm font-semibold text-primary hover:underline"
+        type="button"
+        @click="resetFilters"
+      >
+        Clear filters
+      </button>
+    </div>
 
     <div
       v-if="selectedId !== null"

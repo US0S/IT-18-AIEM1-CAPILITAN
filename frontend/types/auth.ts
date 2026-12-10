@@ -7,6 +7,7 @@ export interface AuthUser {
   lastName?: string | null;
   nickname?: string | null;
   isActive?: boolean;
+  createdAt?: string;
 }
 
 export interface LoginResponse {
@@ -15,6 +16,14 @@ export interface LoginResponse {
   expiresIn: number;
   user: AuthUser;
 }
+
+export interface ReactivationRequired {
+  requiresReactivation: true;
+  email: string;
+  message: string;
+}
+
+export type LoginResult = LoginResponse | ReactivationRequired;
 
 export interface RegisterInput {
   firstName: string;
@@ -37,4 +46,22 @@ export interface UserProfile {
   contactNumber: string | null;
   address: string | null;
   email: string;
+}
+
+export interface AdminUserProfile extends UserProfile {
+  role: string;
+  isActive: boolean;
+  createdAt: string;
+  memberships: Array<{
+    id: number;
+    groupId: number;
+    userId: number;
+    role: string;
+    group: {
+      id: number;
+      name: string;
+      status: string;
+      balance: string | number;
+    };
+  }>;
 }

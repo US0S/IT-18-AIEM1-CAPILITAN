@@ -1,22 +1,39 @@
-import { IsEmail, IsIn, IsNotEmpty, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import {
+  IsEmail,
+  IsIn,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 
 export class CreateUserDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(100)
-  fullName!: string;
+  firstName!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  lastName!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  nickname?: string;
 
   @IsEmail()
+  @MaxLength(100)
   email!: string;
 
   @IsString()
-  @MinLength(12)
+  @MinLength(8)
   @MaxLength(256)
   password!: string;
 
   @IsOptional()
-  @IsString()
-  @IsIn(['admin', 'member'])
-  @MaxLength(50)
-  role?: string;
+  @IsIn(['ADMIN', 'MEMBER'])
+  role?: 'ADMIN' | 'MEMBER';
 }

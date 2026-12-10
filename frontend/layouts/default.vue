@@ -5,7 +5,13 @@ const logoutError = ref('');
 const links = computed(() => {
   if (auth.isAuthenticated) {
     if (auth.user?.role.toUpperCase() === 'ADMIN') {
-      return [{ label: 'Admin', to: '/admin' }];
+      return [
+        { label: 'Overview', to: '/admin' },
+        { label: 'Users', to: '/admin/users' },
+        { label: 'Groups', to: '/admin/groups' },
+        { label: 'Transactions', to: '/admin/transactions' },
+        { label: 'Audit logs', to: '/admin/audit-logs' },
+      ];
     }
     const authenticatedLinks = [
       { label: 'Dashboard', to: '/dashboard' },
@@ -39,7 +45,12 @@ async function signOut() {
     <a class="skip-link" href="#main">Skip to main content</a>
     <header class="site-header">
       <nav class="nav container" aria-label="Main navigation">
-        <NuxtLink class="brand" :to="auth.isAuthenticated ? '/dashboard' : '/'">
+        <NuxtLink
+          class="brand"
+          :to="auth.isAuthenticated
+            ? auth.user?.role.toUpperCase() === 'ADMIN' ? '/admin' : '/dashboard'
+            : '/'"
+        >
           <span class="logo-box" aria-hidden="true">N</span>
           <span class="brand-name">NexusBank</span>
         </NuxtLink>

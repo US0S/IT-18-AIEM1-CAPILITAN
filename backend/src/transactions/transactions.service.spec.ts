@@ -45,6 +45,28 @@ describe('TransactionsService', () => {
     });
   });
 
+  it('returns all transaction records with user and group context for administrators', async () => {
+    prisma.transaction.findMany.mockResolvedValue([]);
+
+    await expect(
+      service.findAll({
+        id: 1,
+        email: 'admin@example.com',
+        role: 'ADMIN',
+      }),
+    ).resolves.toEqual([]);
+    expect(prisma.transaction.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: undefined,
+        include: expect.objectContaining({
+          account: expect.any(Object),
+          group: { select: { id: true, name: true } },
+        }),
+        orderBy: { createdAt: 'desc' },
+      }),
+    );
+  });
+
   it('returns normalized personal transaction details for the owner', async () => {
     prisma.transaction.findUnique.mockResolvedValue({
       id: 8,
@@ -191,6 +213,58 @@ describe('TransactionsService', () => {
       purposeOrDescription: 'Approved expense',
       referenceNo: 'GW-test',
       status: 'COMPLETED',
+    });
+  });
+
+  it('includes user and group metadata in transaction details for administrators', async () => {
+    prisma.transaction.findUnique.mockResolvedValue({
+      id: 16,
+      type: 'group_withdrawal',
+      amount: { toFixed: () => '100.00' },
+      status: 'success',
+      paymentStatus: 'COMPLETED',
+      accountId: 5,
+      groupId: 6,
+      vaultId: null,
+      referenceNo: 'GW-admin-view',
+      idempotencyKey: 'group-withdrawal-admin-view',
+      createdAt: new Date('2026-01-03T00:00:00.000Z'),
+      paymentChannel: null,
+      payoutChannel: null,
+      providerId: null,
+      account: {
+        userId: 21,
+        accountNumber: 'NB-0021',
+        user: {
+          fullName: 'Member Name',
+          firstName: 'Member',
+          lastName: 'Name',
+          nickname: null,
+          email: 'member@example.com',
+        },
+      },
+      group: {
+        id: 6,
+        name: 'Student Council',
+        members: [],
+      },
+      vault: null,
+      withdrawalRequest: { purpose: 'Approved expense' },
+      contribution: null,
+    });
+
+    await expect(
+      service.findOneDetail(16, {
+        id: 1,
+        email: 'admin@example.com',
+        role: 'ADMIN',
+      }),
+    ).resolves.toMatchObject({
+      type: 'GROUP_WITHDRAWAL',
+      userName: 'Member Name',
+      groupName: 'Student Council',
+      accountNumber: 'NB-0021',
+      purposeOrDescription: 'Approved expense',
     });
   });
 

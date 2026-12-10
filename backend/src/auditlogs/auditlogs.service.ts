@@ -26,7 +26,28 @@ export class AuditlogsService {
   }
 
   findAll() {
-    return this.prisma.auditLog.findMany({ orderBy: { createdAt: 'desc' } });
+    return this.prisma.auditLog.findMany({
+      select: {
+        id: true,
+        userId: true,
+        action: true,
+        entityType: true,
+        entityId: true,
+        hash: true,
+        createdAt: true,
+        user: {
+          select: {
+            id: true,
+            fullName: true,
+            firstName: true,
+            lastName: true,
+            nickname: true,
+            role: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
   }
 
   async findOne(id: number) {

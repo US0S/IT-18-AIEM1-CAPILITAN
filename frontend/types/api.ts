@@ -27,13 +27,17 @@ export interface GroupMember {
   userId: number;
   role: string;
   user?: {
+    id?: number;
     firstName: string | null;
     lastName: string | null;
     fullName: string;
     nickname: string | null;
-    program: string | null;
-    yearLevel: string | null;
-    bio: string | null;
+    email?: string;
+    role?: string;
+    isActive?: boolean;
+    program?: string | null;
+    yearLevel?: string | null;
+    bio?: string | null;
   };
 }
 
@@ -47,6 +51,8 @@ export interface GroupWallet {
   balance: DecimalValue;
   status: string;
   members: GroupMember[];
+  ownerName?: string;
+  totalMembers?: number;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -63,6 +69,33 @@ export interface LedgerTransaction {
   withdrawalRequestId?: number | null;
   referenceNo?: string | null;
   createdAt?: string;
+  account?: {
+    user?: {
+      fullName?: string;
+      firstName?: string | null;
+      lastName?: string | null;
+      nickname?: string | null;
+      email?: string;
+    };
+  } | null;
+  group?: { id: number; name: string } | null;
+}
+
+export interface AdminGroupOverview extends GroupWallet {
+  ownerName: string;
+  totalMembers: number;
+  totalContributions: DecimalValue;
+  totalWithdrawals: DecimalValue;
+  groupTransactions: Array<{
+    id: number;
+    type: string;
+    amount: DecimalValue;
+    status: string;
+    referenceNo: string | null;
+    createdAt: string;
+    userName: string | null;
+    purposeOrDescription: string | null;
+  }>;
 }
 
 export interface TransactionDetail {
@@ -75,6 +108,8 @@ export interface TransactionDetail {
   idempotencyKey: string | null;
   createdAt: string;
   accountOrWalletName: string | null;
+  userName: string | null;
+  groupName: string | null;
   accountNumber: string | null;
   vaultName: string | null;
   purposeOrDescription: string | null;
@@ -121,8 +156,61 @@ export interface AuditLog {
   action: string;
   entityType?: string | null;
   entityId?: number | null;
+  hash?: string | null;
+  user?: {
+    id: number;
+    fullName: string;
+    firstName: string | null;
+    lastName: string | null;
+    nickname: string | null;
+    role: string;
+  };
   details?: unknown;
   createdAt?: string;
+}
+
+export interface AdminOverview {
+  users: {
+    total: number;
+    activeMembers: number;
+    deactivatedAccounts: number;
+    administrators: number;
+  };
+  funds: {
+    personalAccountBalances: DecimalValue;
+    savingsVaultBalances: DecimalValue;
+    groupWalletBalances: DecimalValue;
+    totalSystemFunds: DecimalValue;
+  };
+  transactions: {
+    total: number;
+    statuses: Record<
+      'completed' | 'pending' | 'failed',
+      { count: number; volume: DecimalValue }
+    >;
+    categories: Record<
+      | 'cashIn'
+      | 'cashOut'
+      | 'groupContributions'
+      | 'groupWithdrawals'
+      | 'savingsVaultActivity',
+      { count: number; volume: DecimalValue }
+    >;
+  };
+  contributions: {
+    total: number;
+    paid: number;
+    pending: number;
+    overdue: number;
+  };
+  governance: {
+    totalGroupWallets: number;
+    activeGroupWallets: number;
+    archivedGroupWallets: number;
+    averageMembersPerGroup: number;
+    pendingWithdrawalRequests: number;
+    totalAuditEvents: number;
+  };
 }
 
 export interface PaymentResult {

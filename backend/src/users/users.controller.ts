@@ -25,8 +25,11 @@ export class UsersController {
 
   @Roles('admin')
   @Post()
-  create(@Body() createUserDto: CreateUserDto) {
-    return this.usersService.create(createUserDto);
+  create(
+    @Body() createUserDto: CreateUserDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.usersService.createByAdmin(request.user.id, createUserDto);
   }
 
   @Roles('admin')
@@ -59,8 +62,9 @@ export class UsersController {
   setStatus(
     @Param('id') id: string,
     @Body('isActive') isActive: boolean,
+    @Req() request: AuthenticatedRequest,
   ) {
-    return this.usersService.setStatus(+id, isActive);
+    return this.usersService.setStatus(+id, isActive, request.user);
   }
 
   @Patch(':id')
@@ -74,7 +78,7 @@ export class UsersController {
 
   @Roles('admin')
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.usersService.remove(+id);
+  remove(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
+    return this.usersService.remove(+id, request.user);
   }
 }

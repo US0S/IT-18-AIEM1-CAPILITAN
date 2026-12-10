@@ -24,6 +24,7 @@ interface ProfileResponse {
   contactNumber: string | null;
   address: string | null;
   fullName: string;
+  role: string;
 }
 
 type RequiredProfileField =
@@ -33,6 +34,7 @@ type RequiredProfileField =
   | 'address';
 
 const auth = useAuthStore();
+const isAdmin = computed(() => auth.user?.role.toLowerCase() === 'admin');
 const api = useApi();
 const profile = reactive<ProfileForm>({
   nickname: '',
@@ -66,18 +68,18 @@ const errorMessage = ref('');
 const successMessage = ref('');
 const passwordError = ref('');
 const passwordSuccess = ref('');
+const deactivationPassword = ref('');
+const deactivationError = ref('');
+const deactivating = ref(false);
 
 const pageTitle = computed(() =>
   hasSavedCompleteProfile.value ? 'Profile' : 'Complete your profile',
 );
 
 function isRequiredProfileComplete(value: ProfileForm) {
-  return Boolean(
-    value.firstName.trim() &&
-      value.lastName.trim() &&
-      value.contactNumber.trim() &&
-      value.address.trim(),
-  );
+  return Boolean(value.firstName.trim() && value.lastName.trim()) &&
+    (isAdmin.value ||
+      Boolean(value.contactNumber.trim() && value.address.trim()));
 }
 
 function normalizePhilippinePhone(value: string) {
@@ -114,18 +116,20 @@ function validateProfile() {
   if (!profile.lastName.trim()) {
     fieldErrors.lastName = 'Last name is required.';
   }
-  if (!profile.contactNumber.trim()) {
-    fieldErrors.contactNumber = 'Contact number is required.';
-  } else if (
-    !/^(?:09\d{9}|\+639\d{9})$/.test(
-      normalizePhilippinePhone(profile.contactNumber),
-    )
-  ) {
-    fieldErrors.contactNumber =
-      'Enter a Philippine mobile number, such as 09XXXXXXXXX or +639XXXXXXXXX.';
-  }
-  if (!profile.address.trim()) {
-    fieldErrors.address = 'Address is required.';
+  if (!isAdmin.value) {
+    if (!profile.contactNumber.trim()) {
+      fieldErrors.contactNumber = 'Contact number is required.';
+    } else if (
+      !/^(?:09\d{9}|\+639\d{9})$/.test(
+        normalizePhilippinePhone(profile.contactNumber),
+      )
+    ) {
+      fieldErrors.contactNumber =
+        'Enter a Philippine mobile number, such as 09XXXXXXXXX or +639XXXXXXXXX.';
+    }
+    if (!profile.address.trim()) {
+      fieldErrors.address = 'Address is required.';
+    }
   }
 
   return !Object.values(fieldErrors).some(Boolean);
@@ -240,6 +244,29 @@ async function changePassword() {
   }
 }
 
+async function deactivateAccount() {
+  deactivationError.value = '';
+  if (
+    !window.confirm(
+      'Deactivate your account? You will be signed out and can reactivate it later by signing in again.',
+    )
+  ) {
+    return;
+  }
+
+  deactivating.value = true;
+  try {
+    await auth.deactivateSelf(deactivationPassword.value);
+    auth.clearSession();
+    await navigateTo('/?accountDeactivated=1');
+  } catch (error) {
+    deactivationError.value =
+      error instanceof Error ? error.message : 'Could not deactivate your account.';
+  } finally {
+    deactivating.value = false;
+  }
+}
+
 onMounted(loadProfile);
 </script>
 
@@ -247,11 +274,11 @@ onMounted(loadProfile);
   <section class="mx-auto max-w-3xl">
     <header class="mb-7">
       <p class="mb-2 text-xs font-bold uppercase tracking-[0.2em] text-primary">
-        Personal details
+        {{ isAdmin ? 'Administrator profile' : 'Personal details' }}
       </p>
       <h1 class="text-3xl font-bold text-navy">{{ pageTitle }}</h1>
       <p class="mt-2 text-sm text-slate-600">
-        Keep your account and payout information up to date.
+        {{ isAdmin ? 'Manage your administrator identity and security settings.' : 'Keep your account and payout information up to date.' }}
       </p>
     </header>
 
@@ -325,7 +352,7 @@ onMounted(loadProfile);
           {{ fieldErrors.lastName }}
         </span>
       </label>
-      <label class="block space-y-2 text-sm font-semibold text-navy">
+      <label v-if="!isAdmin" class="block space-y-2 text-sm font-semibold text-navy">
         Student ID
         <input
           v-model.trim="profile.studentId"
@@ -333,7 +360,7 @@ onMounted(loadProfile);
           maxlength="50"
         >
       </label>
-      <label class="block space-y-2 text-sm font-semibold text-navy">
+      <label v-if="!isAdmin" class="block space-y-2 text-sm font-semibold text-navy">
         Program
         <input
           v-model.trim="profile.program"
@@ -341,7 +368,7 @@ onMounted(loadProfile);
           maxlength="100"
         >
       </label>
-      <label class="block space-y-2 text-sm font-semibold text-navy">
+      <label v-if="!isAdmin" class="block space-y-2 text-sm font-semibold text-navy">
         Year level
         <input
           v-model.trim="profile.yearLevel"
@@ -349,7 +376,7 @@ onMounted(loadProfile);
           maxlength="30"
         >
       </label>
-      <label class="block space-y-2 text-sm font-semibold text-navy sm:col-span-2">
+      <label v-if="!isAdmin" class="block space-y-2 text-sm font-semibold text-navy sm:col-span-2">
         Bio
         <textarea
           v-model.trim="profile.bio"
@@ -358,7 +385,7 @@ onMounted(loadProfile);
           maxlength="500"
         />
       </label>
-      <label class="block space-y-2 text-sm font-semibold text-navy">
+      <label v-if="!isAdmin" class="block space-y-2 text-sm font-semibold text-navy">
         Contact number <span aria-hidden="true" class="text-red-600">*</span>
         <input
           v-model.trim="profile.contactNumber"
@@ -380,7 +407,7 @@ onMounted(loadProfile);
           {{ fieldErrors.contactNumber }}
         </span>
       </label>
-      <label class="block space-y-2 text-sm font-semibold text-navy sm:col-span-2">
+      <label v-if="!isAdmin" class="block space-y-2 text-sm font-semibold text-navy sm:col-span-2">
         Address <span aria-hidden="true" class="text-red-600">*</span>
         <textarea
           v-model.trim="profile.address"
@@ -425,6 +452,10 @@ onMounted(loadProfile);
     <section v-else class="panel p-6">
       <dl class="grid gap-x-8 gap-y-5 sm:grid-cols-2">
         <div>
+          <dt class="text-xs font-bold uppercase tracking-wide text-slate-500">Account role</dt>
+          <dd class="mt-1 capitalize text-navy">{{ auth.user?.role }}</dd>
+        </div>
+        <div>
           <dt class="text-xs font-bold uppercase tracking-wide text-slate-500">Nickname</dt>
           <dd class="mt-1 text-navy">{{ profile.nickname || 'Not provided' }}</dd>
         </div>
@@ -436,27 +467,27 @@ onMounted(loadProfile);
           <dt class="text-xs font-bold uppercase tracking-wide text-slate-500">Last name</dt>
           <dd class="mt-1 text-navy">{{ profile.lastName }}</dd>
         </div>
-        <div>
+        <div v-if="!isAdmin">
           <dt class="text-xs font-bold uppercase tracking-wide text-slate-500">Student ID</dt>
           <dd class="mt-1 text-navy">{{ profile.studentId || 'Not provided' }}</dd>
         </div>
-        <div>
+        <div v-if="!isAdmin">
           <dt class="text-xs font-bold uppercase tracking-wide text-slate-500">Program</dt>
           <dd class="mt-1 text-navy">{{ profile.program || 'Not provided' }}</dd>
         </div>
-        <div>
+        <div v-if="!isAdmin">
           <dt class="text-xs font-bold uppercase tracking-wide text-slate-500">Year level</dt>
           <dd class="mt-1 text-navy">{{ profile.yearLevel || 'Not provided' }}</dd>
         </div>
-        <div class="sm:col-span-2">
+        <div v-if="!isAdmin" class="sm:col-span-2">
           <dt class="text-xs font-bold uppercase tracking-wide text-slate-500">Bio</dt>
           <dd class="mt-1 whitespace-pre-wrap text-navy">{{ profile.bio || 'Not provided' }}</dd>
         </div>
-        <div>
+        <div v-if="!isAdmin">
           <dt class="text-xs font-bold uppercase tracking-wide text-slate-500">Contact number</dt>
           <dd class="mt-1 text-navy">{{ profile.contactNumber }}</dd>
         </div>
-        <div class="sm:col-span-2">
+        <div v-if="!isAdmin" class="sm:col-span-2">
           <dt class="text-xs font-bold uppercase tracking-wide text-slate-500">Address</dt>
           <dd class="mt-1 whitespace-pre-wrap text-navy">{{ profile.address }}</dd>
         </div>
@@ -536,6 +567,45 @@ onMounted(loadProfile);
             {{ changingPassword ? 'Changing…' : 'Change password' }}
           </button>
         </div>
+      </form>
+    </section>
+
+    <section
+      v-if="!isAdmin && !loading"
+      class="panel mt-6 space-y-4 border border-red-200 p-6"
+    >
+      <div>
+        <h2 class="text-xl font-bold text-red-800">Deactivate account</h2>
+        <p class="mt-1 text-sm text-slate-600">
+          You will be signed out. You can reactivate your member account later by signing in with your password.
+        </p>
+      </div>
+      <p
+        v-if="deactivationError"
+        class="rounded-lg bg-red-50 p-3 text-sm text-red-700"
+        role="alert"
+      >
+        {{ deactivationError }}
+      </p>
+      <form class="space-y-3" @submit.prevent="deactivateAccount">
+        <label class="block space-y-2 text-sm font-semibold text-navy">
+          Confirm with your current password
+          <input
+            v-model="deactivationPassword"
+            class="field"
+            autocomplete="current-password"
+            maxlength="256"
+            required
+            type="password"
+          >
+        </label>
+        <button
+          class="rounded-xl bg-red-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-800"
+          :disabled="deactivating"
+          type="submit"
+        >
+          {{ deactivating ? 'Deactivating…' : 'Deactivate my account' }}
+        </button>
       </form>
     </section>
   </section>
