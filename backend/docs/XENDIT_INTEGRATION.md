@@ -1,9 +1,12 @@
 # Xendit sandbox payments
 
 The integration uses the existing Prisma `Transaction` table as its payment
-ledger; it does not add a parallel `PersonalTransaction` model. A payment
-transaction is created as `PENDING` before contacting Xendit. Account and group
-balances are only credited after a verified capture callback. Cash-outs reserve
+ledger; it does not add a parallel `PersonalTransaction` model. A cash-in
+transaction is created as `PENDING` before contacting Xendit. Cash-ins use
+`POST /v2/invoices` and can be verified by querying Xendit from the backend, so
+local invoice creation and status sync do not require a public webhook tunnel.
+Balances are credited only after Xendit reports that the invoice is paid. The
+webhook remains available for deployed callback delivery. Cash-outs reserve
 the source balance under a PostgreSQL row lock and refund it exactly once after
 a failed or reversed payout callback.
 
@@ -12,37 +15,54 @@ a failed or reversed payout callback.
 | File | Purpose |
 | --- | --- |
 | `src/xendit/xendit.module.ts` | Registers and exports the gateway service and controllers. |
-| `src/xendit/xendit.service.ts` | Basic Auth requests, payment reservations, locking, webhook reconciliation, and chained audit writes. |
-| `src/xendit/xendit.controller.ts` | Account cash-in/out and admin-only Xendit read endpoints. |
+| `src/xendit/xendit.service.ts` | Basic Auth invoice/payout requests, payment reservations, status sync, locking, webhook reconciliation, and chained audit writes. |
+| `src/xendit/xendit.config.ts` | Default PHP invoice description, duration, and local return URLs. |
+| `src/accounts/accounts.controller.ts` | Authenticated account cash-in and invoice-sync endpoints. |
+| `src/xendit/xendit.controller.ts` | Cash-out and admin-only Xendit read endpoints. |
 | `src/xendit/webhooks.controller.ts` | Public callback route; the callback token is checked in the service. |
 | `src/xendit/dto/` | Validates payment, payout, query, and webhook payloads. |
 | `prisma/schema.prisma` | Payment lifecycle enum, idempotency/provider fields, and payout destination fields. |
 | `prisma/migrations/20261209110000_xendit_payments/migration.sql` | Payment columns, uniqueness, audit-chain columns, and monetary checks. |
 
-`XENDIT_SECRET_KEY` is a development-mode key configured in the environment;
-the application never logs it. Xendit calls use Basic Auth with the key as the
-username and an empty password. Payment Requests use `POST /v3/payment_requests`
-with API version `2024-11-11`; payouts use `POST /v2/payouts` with Xendit's
-idempotency header. The payout route uses v2 because its recipient contract
-accepts the bank/e-wallet details collected by this API without requiring
-additional beneficiary-address data.
+`XENDIT_SECRET_KEY` is a development-mode key configured only in the backend
+environment; the application never logs it or sends it to the frontend. Xendit
+calls use Basic Auth with the key as the username and an empty password.
+Cash-ins create invoices with `POST /v2/invoices` and verify their status with
+`GET /v2/invoices/:id`. The invoice `external_id` is the local transaction
+reference, and the same idempotency key is used for retries. Payouts use
+`POST /v2/payouts` with Xendit's idempotency header. Pending payouts can be
+reconciled with `GET /v2/payouts/:id`; provider-confirmed failures are refunded
+under a transaction row lock.
+
+For local demonstrations only, `XENDIT_SANDBOX_AUTO_SETTLE=true` may be set
+when `NODE_ENV` is not `production` and `XENDIT_SECRET_KEY` is a
+`xnd_development_` key. An accepted/pending sandbox payout is then marked
+`COMPLETED` locally so the application can be demonstrated without an
+inbound webhook tunnel. This is a local simulation, not proof that a payout
+settled at Xendit. The default is `false`; production never uses this shortcut.
 
 ## Setup and migration
 
 ```powershell
 cd backend
 npm install
-# Add DATABASE_URL, XENDIT_SECRET_KEY, XENDIT_WEBHOOK_TOKEN, and
-# PAYOUT_IDEMPOTENCY_HMAC_KEY to .env. Keep the HMAC key stable so pending
-# payout retries continue to match their original request.
-npx prisma migrate dev --name xendit_payments
-npx prisma generate
+# Copy the repository-root .env.example to .env and configure
+# DATABASE_URL, JWT_SECRET, XENDIT_SECRET_KEY, and PAYOUT_IDEMPOTENCY_HMAC_KEY.
+# Keep the Xendit secret on the backend only; keep the payout HMAC key stable.
+npm run prisma:migrate:dev
 npm run build
 npm run start:dev
 ```
 
-The versioned migration is already included; `npx prisma migrate dev` applies
-it and checks for schema drift. Review the migration against a development
+The root environment file should set `PORT=3000`, `FRONTEND_URL=http://localhost:3001`,
+and `XENDIT_API_URL=https://api.xendit.co`. In `frontend/.env`, set
+`NUXT_PUBLIC_API_BASE=http://localhost:3000/api`. The repository `.gitignore`
+excludes `.env` files and CSVs; keep only placeholder values in `.env.example`.
+
+Use `npm run prisma:migrate:dev` to apply the included migrations, check for
+schema drift, and regenerate the Prisma client. `npm run build` and
+`npm run start:dev` also regenerate the client before use, preventing a stale
+runtime client after schema changes. Review the migration against a development
 database before running it. It adds database checks for nonnegative balances and positive monetary amounts,
 so existing rows that violate those invariants must be corrected before
 applying it. The unique indexes require existing account numbers, invite codes, and non-null
@@ -62,13 +82,17 @@ Set the same callback verification token in Xendit's webhook configuration and
 ## Routes
 
 All paths use the global `/api` prefix. All routes except the callback require
-a bearer access token. Reconciliation endpoints additionally require role
-`admin`.
+a bearer access token. Xendit balance and provider transaction reads are
+admin-only; cash-out reconciliation is scoped to the authenticated user's
+personal accounts.
 
 | Method and path | Result |
 | --- | --- |
-| `POST /api/accounts/:id/cash-in` | Creates a pending PHP cash-in and returns the Xendit redirect action. |
+| `POST /api/accounts/me/cash-in` | Creates an invoice for the authenticated user's active (or newly provisioned) personal account. |
+| `POST /api/accounts/:id/cash-in` | Creates a pending PHP cash-in for the authenticated user's account. |
+| `POST /api/accounts/me/cash-in/:referenceNo/sync` | Fetches invoice status directly from Xendit and credits the account once if paid. |
 | `POST /api/accounts/:id/cash-out` | Atomically reserves funds and submits an idempotent PHP payout. |
+| `POST /api/accounts/me/cash-out/reconcile` | Re-reads the authenticated user's pending payout statuses from Xendit and settles terminal results. |
 | `GET /api/xendit/balance?currency=PHP` | Reads the Xendit cash balance. |
 | `GET /api/xendit/transactions?limit=50` | Reads Xendit transaction history (limit 1–100). |
 | `POST /api/webhooks/xendit` | Public, token-protected Xendit event receiver. |
@@ -89,8 +113,7 @@ curl -X POST http://localhost:3000/api/accounts/42/cash-in \
   -H "Idempotency-Key: cashin-order-001" \
   -d '{
     "amount": 250.00,
-    "paymentMethod": "GCASH",
-    "successReturnUrl": "http://localhost:3001/payments/complete"
+    "paymentMethod": "GCASH"
   }'
 ```
 
@@ -100,16 +123,35 @@ Example `201` response:
 {
   "transactionId": 81,
   "referenceNo": "CI-<generated-uuid>",
+  "invoiceId": "<xendit-invoice-id>",
+  "invoiceUrl": "https://checkout-staging.xendit.co/...",
+  "status": "PENDING",
   "paymentStatus": "PENDING",
   "paymentAction": {
     "type": "REDIRECT",
-    "url": "https://checkout.xendit.co/web/..."
+    "url": "https://checkout-staging.xendit.co/..."
   }
 }
 ```
 
-The redirect URL is derived from Xendit's `actions[].value`. Do not credit the
-account based on the redirect or browser return; wait for `payment.capture`.
+`paymentMethod` accepts `GCASH`, `PAYMAYA`, `QRPH`, or `ALL` (the default).
+The redirect URL is Xendit's `invoice_url`; the frontend offers both an
+embedded checkout attempt and a full-page checkout fallback. The return URL
+contains the local reference number, but a browser return alone never credits
+the account.
+
+To reconcile after returning from checkout, or while testing locally, call:
+
+```bash
+curl -X POST \
+  http://localhost:3000/api/accounts/me/cash-in/CI-<generated-uuid>/sync \
+  -H "Authorization: Bearer <access-token>"
+```
+
+The backend fetches the invoice from Xendit and verifies its external ID,
+currency, amount, and paid status before crediting the balance in a locked
+database transaction. Repeating the sync is safe. Since this is an outbound
+backend request, no ngrok/local tunnel is required for this flow.
 
 ### Cash-out
 
@@ -139,30 +181,28 @@ Example `201` response:
 
 Supported channels are `PH_GCASH`, `PH_PAYMAYA`, `PH_BDO`, and `PH_BPI`.
 If Xendit times out or returns a retryable failure, the ledger remains pending
-and funds stay reserved; retry with the same key and body. A definitive payout
-rejection refunds the balance. Group withdrawal requests now collect the same
-destination fields; when the required approvals are recorded, the group wallet
-is reserved and a payout is submitted. Retrying an approval call for an already
-approved request retries the same idempotent payout.
+and funds stay reserved; retry with the same key and body. Use the cash-out
+reconciliation endpoint from the transactions page to query pending provider
+statuses without a webhook tunnel. A definitive payout rejection refunds the
+balance. Group withdrawal approvals are internal
+transfers, not Xendit payouts. Once the required quorum approves, the transaction
+locks the group wallet and requester's active personal account, then debits the
+group and credits that account atomically. Group withdrawal requests do not
+include payout channel or destination details.
 
-### Group withdrawal payloads
+### Group withdrawal request payload
 
 ```json
 {
   "groupId": 7,
-  "requestedBy": 12,
   "amount": 500.00,
-  "purpose": "Approved expense",
-  "payoutChannel": "PH_BPI",
-  "accountHolderName": "Juan Dela Cruz",
-  "accountNumber": "1234567890"
+  "purpose": "Approved expense"
 }
 ```
 
-After an owner/admin approves the required number of times, the system submits
-the group payout with key `group-withdrawal-<request-id>`. Its source group
-balance is reserved in the same transaction that creates the pending ledger
-entry.
+The authenticated user's ID is assigned by the backend. After the required
+approvals, funds are credited directly to that user's personal NexusBank
+account.
 
 ### Balance and transaction reconciliation
 
@@ -250,10 +290,11 @@ without changing the already-reserved balance. A duplicate callback returns
 
 Payout callback `source_amount` is represented in minor units (100 PHP is
 `10000`); older payout callbacks with an `amount` field use major units.
-For local delivery, expose the server with a tunnel such as ngrok and configure
-that public URL in the Xendit sandbox dashboard. A hand-sent callback tests
-verification and reconciliation logic only; it does not prove that a real
-sandbox payment or payout succeeded.
+For local webhook delivery, expose the server with a tunnel such as ngrok and
+configure that public URL in the Xendit sandbox dashboard. This is separate
+from invoice status sync. A hand-sent callback tests verification and
+reconciliation logic only; it does not prove that a real sandbox payment or
+payout succeeded.
 
 In Postman, set `baseUrl` and `accessToken` environment values, then create the
 same requests shown above using `{{baseUrl}}/api/...`, bearer authorization,

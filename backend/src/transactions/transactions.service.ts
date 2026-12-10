@@ -1,12 +1,24 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { AuthenticatedUser } from '../auth/auth.types';
+import {
+  hasListQuery,
+  listPage,
+  normalizeListQuery,
+  type ListQuery,
+} from '../common/list-query';
 import { PrismaService } from '../prisma/prisma.service';
+import { Prisma } from '../generated/prisma/client';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
+import type {
+  TransactionDetailDto,
+  TransactionDetailStatus,
+} from './dto/transaction-detail.dto';
 import { UpdateTransactionDto } from './dto/update-transaction.dto';
 
 @Injectable()
@@ -14,17 +26,17 @@ export class TransactionsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async create(input: CreateTransactionDto, requester: AuthenticatedUser) {
+    if (requester.role.toLowerCase() === 'admin') {
+      throw new ForbiddenException('Administrators cannot create ledger entries');
+    }
     if (
       input.type !== 'contribution' ||
       input.accountId === undefined ||
       input.groupId === undefined
     ) {
-      if (requester.role !== 'admin') {
-        throw new ForbiddenException(
-          'Only members can record contributions; other ledger entries are system-managed',
-        );
-      }
-      return this.prisma.transaction.create({ data: input });
+      throw new ForbiddenException(
+        'Only members can record contributions; other ledger entries are system-managed',
+      );
     }
 
     const membership = await this.prisma.groupMember.findUnique({
@@ -69,92 +81,269 @@ export class TransactionsService {
     });
   }
 
-  findAll(requester: AuthenticatedUser) {
-    return this.prisma.transaction.findMany({
-      where:
-        requester.role === 'admin'
-          ? undefined
-          : {
-              OR: [
-                { account: { userId: requester.id } },
-                {
-                  group: {
-                    members: { some: { userId: requester.id } },
-                  },
+  async findAll(requester: AuthenticatedUser, query: ListQuery = {}) {
+    const isAdmin = requester.role.toLowerCase() === 'admin';
+    const accessFilter: Prisma.TransactionWhereInput | undefined = isAdmin
+      ? undefined
+      : {
+          OR: [
+            { group: { members: { some: { userId: requester.id } } } },
+            { account: { userId: requester.id } },
+            { groupId: null, vault: { userId: requester.id } },
+          ],
+        };
+    const include = {
+      withdrawalRequest: { select: { purpose: true } },
+      contribution: { select: { title: true } },
+      ...(isAdmin
+        ? {
+          account: {
+            select: {
+              user: {
+                select: {
+                  fullName: true,
+                  firstName: true,
+                  lastName: true,
+                  nickname: true,
+                  email: true,
                 },
-              ],
+              },
             },
-      orderBy: { createdAt: 'desc' },
-    });
+          },
+          group: { select: { id: true, name: true } },
+        }
+        : {}),
+    };
+
+    if (!hasListQuery(query)) {
+      return this.prisma.transaction.findMany({
+        where: accessFilter,
+        include,
+        orderBy: { createdAt: 'desc' },
+      });
+    }
+
+    const { page, limit, skip, search } = normalizeListQuery(query);
+    const clauses: Prisma.TransactionWhereInput[] = [];
+    if (accessFilter) clauses.push(accessFilter);
+    if (query.type?.trim()) {
+      clauses.push({
+        type: { contains: query.type.trim(), mode: 'insensitive' },
+      });
+    }
+    if (query.status?.trim()) {
+      const status = query.status.trim().toUpperCase();
+      const statusFilters: Record<string, Prisma.TransactionWhereInput[]> = {
+        COMPLETED: [
+          { paymentStatus: 'COMPLETED' },
+          { paymentStatus: null, status: 'success' },
+        ],
+        PENDING: [
+          { paymentStatus: 'PENDING' },
+          { paymentStatus: null, status: 'pending' },
+        ],
+        FAILED: [
+          { paymentStatus: 'FAILED' },
+          { paymentStatus: 'REVERSED' },
+          { paymentStatus: null, status: 'failed' },
+        ],
+      };
+      const statusClause = statusFilters[status] ?? [];
+      if (statusClause.length === 0) {
+        throw new BadRequestException('status must be COMPLETED, PENDING, or FAILED');
+      }
+      clauses.push({ OR: statusClause });
+    }
+    if (query.scope?.trim()) {
+      const scope = query.scope.trim().toUpperCase();
+      if (scope === 'PERSONAL') clauses.push({ groupId: null });
+      else if (scope === 'GROUP') clauses.push({ groupId: { not: null } });
+      else throw new BadRequestException('scope must be PERSONAL or GROUP');
+    }
+    if (search) {
+      const searchConditions: Prisma.TransactionWhereInput[] = [
+        { type: { contains: search, mode: 'insensitive' } },
+        { referenceNo: { contains: search, mode: 'insensitive' } },
+        { withdrawalRequest: { purpose: { contains: search, mode: 'insensitive' } } },
+        { contribution: { title: { contains: search, mode: 'insensitive' } } },
+        { group: { name: { contains: search, mode: 'insensitive' } } },
+        { account: { user: { fullName: { contains: search, mode: 'insensitive' } } } },
+        { account: { user: { nickname: { contains: search, mode: 'insensitive' } } } },
+      ];
+      const amount = Number(search);
+      if (Number.isFinite(amount)) searchConditions.push({ amount });
+      clauses.push({ OR: searchConditions });
+    }
+    const where: Prisma.TransactionWhereInput = clauses.length
+      ? { AND: clauses }
+      : {};
+    const [items, total] = await Promise.all([
+      this.prisma.transaction.findMany({
+        where,
+        include,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.transaction.count({ where }),
+    ]);
+    return listPage(items, total, page, limit);
   }
 
   async findOne(id: number, requester: AuthenticatedUser) {
-    const item = await this.prisma.transaction.findUnique({ where: { id } });
-    if (!item) throw new NotFoundException('Transaction not found');
-    if (requester.role !== 'admin') {
-      const ownsAccount = item.accountId
-        ? await this.prisma.account.findFirst({
-            where: { id: item.accountId, userId: requester.id },
-            select: { id: true },
-          })
-        : null;
-      const isGroupMember = item.groupId
-        ? await this.prisma.groupMember.findUnique({
-            where: {
-              groupId_userId: {
-                groupId: item.groupId,
-                userId: requester.id,
+    return this.findOneDetail(id, requester);
+  }
+
+  async findOneDetail(
+    id: number,
+    requester: AuthenticatedUser,
+  ): Promise<TransactionDetailDto> {
+    const item = await this.prisma.transaction.findUnique({
+      where: { id },
+      include: {
+        account: {
+          select: {
+            userId: true,
+            accountNumber: true,
+            user: {
+              select: {
+                fullName: true,
+                firstName: true,
+                lastName: true,
+                nickname: true,
+                email: true,
               },
             },
-            select: { id: true },
-          })
-        : null;
-      if (!ownsAccount && !isGroupMember) {
+          },
+        },
+        group: {
+          select: {
+            id: true,
+            name: true,
+            members: {
+              where: { userId: requester.id },
+              select: { userId: true },
+            },
+          },
+        },
+        vault: { select: { userId: true, name: true } },
+        withdrawalRequest: { select: { purpose: true } },
+        contribution: { select: { title: true } },
+      },
+    });
+    if (!item) throw new NotFoundException('Transaction not found');
+    let accountOwner = false;
+    let groupMember = false;
+    let vaultOwner = false;
+    const isAdmin = requester.role.toLowerCase() === 'admin';
+    if (!isAdmin) {
+      accountOwner = item.account?.userId === requester.id;
+      groupMember =
+        item.group?.members.some((member) => member.userId === requester.id) ??
+        false;
+      vaultOwner = item.vault?.userId === requester.id;
+      const hasPersonalContext =
+        item.accountId !== null || item.vaultId !== null;
+      const isAuthorized =
+        item.groupId !== null
+          ? groupMember || accountOwner
+          : hasPersonalContext && (accountOwner || vaultOwner);
+      if (!isAuthorized) {
         throw new ForbiddenException('You can only view your own transactions');
       }
     }
-    return item;
+
+    return {
+      id: item.id,
+      scope: item.groupId !== null ? 'GROUP' : 'PERSONAL',
+      type: this.normalizeType(item.type),
+      amount: item.amount.toFixed(2),
+      status: this.normalizeStatus(item.status, item.paymentStatus),
+      referenceNo: item.referenceNo,
+      idempotencyKey: item.idempotencyKey,
+      createdAt: item.createdAt,
+      accountOrWalletName:
+        item.group?.name ??
+        (item.account
+          ? isAdmin && item.account.user
+            ? `Personal Account · ${this.userName(item.account.user)}`
+            : 'Personal Account'
+          : null),
+      userName: item.account?.user && (isAdmin || accountOwner)
+        ? this.userName(item.account.user)
+        : null,
+      groupName: item.group?.name ?? null,
+      accountNumber:
+        isAdmin || accountOwner
+          ? (item.account?.accountNumber ?? null)
+          : null,
+      vaultName:
+        isAdmin || vaultOwner
+          ? (item.vault?.name ?? null)
+          : null,
+      purposeOrDescription:
+        item.withdrawalRequest?.purpose ?? item.contribution?.title ?? null,
+      paymentChannel: item.paymentChannel ?? item.payoutChannel,
+      externalReference: item.providerId,
+      statusNote:
+        item.statusNote ??
+        (this.normalizeStatus(item.status, item.paymentStatus) === 'FAILED'
+          ? 'Transaction marked failed.'
+          : null),
+    };
   }
 
-  async update(id: number, input: UpdateTransactionDto) {
-    try {
-      return await this.prisma.transaction.update({
-        where: { id },
-        data: {
-          ...(input.type !== undefined && { type: input.type }),
-          ...(input.amount !== undefined && { amount: input.amount }),
-          ...(input.status !== undefined && { status: input.status }),
-          ...(input.referenceNo !== undefined && {
-            referenceNo: input.referenceNo,
-          }),
-        },
-      });
-    } catch (error) {
-      if (this.isCode(error, 'P2025'))
-        throw new NotFoundException('Transaction not found');
-      throw error;
-    }
-  }
-
-  async remove(id: number) {
-    try {
-      return await this.prisma.transaction.update({
-        where: { id },
-        data: { status: 'voided' },
-      });
-    } catch (error) {
-      if (this.isCode(error, 'P2025'))
-        throw new NotFoundException('Transaction not found');
-      throw error;
-    }
-  }
-
-  private isCode(error: unknown, code: string) {
-    return (
-      typeof error === 'object' &&
-      error !== null &&
-      'code' in error &&
-      error.code === code
+  update(_id: number, _input: UpdateTransactionDto) {
+    throw new ConflictException(
+      'Ledger transactions are immutable; use a reversal workflow',
     );
+  }
+
+  remove(_id: number) {
+    throw new ConflictException(
+      'Ledger transactions are immutable; use a reversal workflow',
+    );
+  }
+
+  private normalizeType(type: string) {
+    const types: Record<string, string> = {
+      cash_in: 'CASH_IN',
+      cash_out: 'CASH_OUT',
+      vault_deposit: 'VAULT_DEPOSIT',
+      vault_withdrawal: 'VAULT_WITHDRAWAL',
+      vault_interest: 'VAULT_INTEREST',
+      contribution: 'CONTRIBUTION',
+      contribution_payment: 'CONTRIBUTION',
+      group_cash_out: 'GROUP_WITHDRAWAL',
+      group_withdrawal_credit: 'GROUP_WITHDRAWAL',
+      group_withdrawal: 'GROUP_WITHDRAWAL',
+      withdrawal: 'GROUP_WITHDRAWAL',
+    };
+    return types[type] ?? type.toUpperCase();
+  }
+
+  private userName(user: {
+    fullName: string;
+    firstName: string | null;
+    lastName: string | null;
+    nickname: string | null;
+  }) {
+    return (
+      user.nickname ||
+      [user.firstName, user.lastName].filter(Boolean).join(' ') ||
+      user.fullName
+    );
+  }
+
+  private normalizeStatus(
+    status: string,
+    paymentStatus: string | null,
+  ): TransactionDetailStatus {
+    const normalized = paymentStatus?.toUpperCase() ?? status.toUpperCase();
+    if (normalized === 'COMPLETED' || normalized === 'SUCCESS') {
+      return 'COMPLETED';
+    }
+    if (normalized === 'PENDING') return 'PENDING';
+    return 'FAILED';
   }
 }

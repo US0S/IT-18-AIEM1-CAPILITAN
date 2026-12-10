@@ -1,0 +1,273 @@
+<script setup lang="ts">
+import type { LedgerTransaction, TransactionDetail } from '~/types/api';
+
+definePageMeta({ middleware: 'auth' });
+
+const store = useTransactionsStore();
+const loading = ref(true);
+const errorMessage = ref('');
+const selectedId = ref<number | null>(null);
+const detail = ref<TransactionDetail | null>(null);
+const detailLoading = ref(false);
+const detailError = ref('');
+const copiedField = ref('');
+const copyError = ref('');
+let requestSequence = 0;
+
+async function load() {
+  loading.value = true;
+  errorMessage.value = '';
+  try {
+    await store.fetchTransactions();
+  } catch (error) {
+    errorMessage.value =
+      error instanceof Error ? error.message : 'Could not load transactions.';
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function openDetails(transaction: LedgerTransaction) {
+  const sequence = ++requestSequence;
+  selectedId.value = transaction.id;
+  detail.value = null;
+  detailError.value = '';
+  copyError.value = '';
+  detailLoading.value = true;
+  try {
+    const result = await store.fetchTransactionDetail(transaction.id);
+    if (sequence === requestSequence) detail.value = result;
+  } catch (error) {
+    if (sequence === requestSequence) {
+      detailError.value =
+        error instanceof Error ? error.message : 'Could not load transaction details.';
+    }
+  } finally {
+    if (sequence === requestSequence) detailLoading.value = false;
+  }
+}
+
+function closeDetails() {
+  requestSequence += 1;
+  selectedId.value = null;
+  detail.value = null;
+  detailLoading.value = false;
+}
+
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && selectedId.value !== null) closeDetails();
+}
+
+function getStatus(transaction: LedgerTransaction) {
+  const status = (transaction.paymentStatus ?? transaction.status).toUpperCase();
+  if (status === 'COMPLETED' || status === 'SUCCESS') return 'COMPLETED';
+  if (status === 'PENDING') return 'PENDING';
+  return 'FAILED';
+}
+
+function statusClasses(status: string) {
+  if (status === 'COMPLETED') return 'bg-green-100 text-green-800';
+  if (status === 'PENDING') return 'bg-amber-100 text-amber-800';
+  return 'bg-red-100 text-red-800';
+}
+
+async function copyValue(value: string | null, label: string) {
+  if (!value) return;
+  copyError.value = '';
+  try {
+    await navigator.clipboard.writeText(value);
+    copiedField.value = label;
+    window.setTimeout(() => {
+      if (copiedField.value === label) copiedField.value = '';
+    }, 1500);
+  } catch {
+    copyError.value = `Could not copy ${label.toLowerCase()}.`;
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', handleKeydown);
+  void load();
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', handleKeydown);
+});
+</script>
+
+<template>
+  <section class="mx-auto max-w-6xl">
+    <header class="mb-7 flex flex-wrap items-end justify-between gap-4">
+      <div>
+        <p class="mb-2 text-xs font-bold uppercase tracking-[0.2em] text-primary">Account activity</p>
+        <h1 class="text-3xl font-bold text-navy sm:text-4xl">Transactions</h1>
+        <p class="mt-2 text-sm text-slate-600">Ledger activity for your personal accounts and group wallets.</p>
+      </div>
+      <button class="btn btn-secondary" type="button" @click="load">Refresh</button>
+    </header>
+    <p v-if="errorMessage" class="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">
+      {{ errorMessage }}
+    </p>
+    <p v-if="loading" class="panel p-8 text-slate-600">Loading ledger transactions…</p>
+    <div v-else-if="store.transactions.length" class="panel overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+          <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+            <tr>
+              <th class="px-5 py-4 font-semibold">Date</th>
+              <th class="px-5 py-4 font-semibold">Type</th>
+              <th class="px-5 py-4 font-semibold">Amount</th>
+              <th class="px-5 py-4 font-semibold">Status</th>
+              <th class="px-5 py-4 font-semibold">Reference</th>
+              <th class="px-5 py-4 font-semibold"><span class="sr-only">Details</span></th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200">
+            <tr
+              v-for="transaction in store.transactions"
+              :key="transaction.id"
+              class="cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary"
+              tabindex="0"
+              :aria-label="`View details for ${transaction.type.replaceAll('_', ' ')} transaction ${transaction.referenceNo ?? transaction.id}`"
+              @click="openDetails(transaction)"
+              @keydown.enter.prevent="openDetails(transaction)"
+              @keydown.space.prevent="openDetails(transaction)"
+            >
+              <td class="whitespace-nowrap px-5 py-4 text-slate-600">
+                {{ transaction.createdAt ? new Date(transaction.createdAt).toLocaleString() : '—' }}
+              </td>
+              <td class="px-5 py-4 font-medium capitalize text-navy">
+                {{ transaction.type.replaceAll('_', ' ') }}
+              </td>
+              <td class="whitespace-nowrap px-5 py-4 font-semibold text-navy">
+                {{ formatPhp(transaction.amount) }}
+              </td>
+              <td class="px-5 py-4">
+                <span class="rounded-full px-2.5 py-1 text-xs font-semibold" :class="statusClasses(getStatus(transaction))">
+                  {{ getStatus(transaction) }}
+                </span>
+              </td>
+              <td class="px-5 py-4 text-slate-600">{{ transaction.referenceNo ?? '—' }}</td>
+              <td class="whitespace-nowrap px-5 py-4 text-right text-xs font-semibold text-primary">
+                Details →
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <p v-else class="panel p-8 text-center text-slate-600">No transactions are available yet.</p>
+
+    <div
+      v-if="selectedId !== null"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+      role="presentation"
+      @click.self="closeDetails"
+    >
+      <section
+        class="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="transaction-detail-title"
+      >
+        <header class="mb-5 flex items-start justify-between gap-4">
+          <div>
+            <p class="text-xs font-bold uppercase tracking-[0.18em] text-primary">Transaction details</p>
+            <h2 id="transaction-detail-title" class="mt-1 text-2xl font-bold text-navy">
+              {{ detail?.type.replaceAll('_', ' ') ?? 'Loading transaction…' }}
+            </h2>
+          </div>
+          <button class="btn btn-secondary shrink-0" type="button" aria-label="Close details" @click="closeDetails">
+            Close
+          </button>
+        </header>
+
+        <p v-if="detailLoading" class="py-8 text-center text-slate-600" role="status">
+          Loading transaction details…
+        </p>
+        <p v-else-if="detailError" class="rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">
+          {{ detailError }}
+        </p>
+        <div v-else-if="detail" class="space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 p-4">
+            <p class="text-2xl font-bold text-navy">{{ formatPhp(detail.amount) }}</p>
+            <span class="rounded-full px-3 py-1 text-sm font-semibold" :class="statusClasses(detail.status)">
+              {{ detail.status }}
+            </span>
+          </div>
+
+          <dl class="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+            <div>
+              <dt class="text-xs font-semibold uppercase text-slate-500">Scope</dt>
+              <dd class="mt-1 text-sm text-navy">{{ detail.scope }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs font-semibold uppercase text-slate-500">Created</dt>
+              <dd class="mt-1 text-sm text-navy">{{ new Date(detail.createdAt).toLocaleString() }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs font-semibold uppercase text-slate-500">Account / Wallet</dt>
+              <dd class="mt-1 text-sm text-navy">{{ detail.accountOrWalletName ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs font-semibold uppercase text-slate-500">Account number</dt>
+              <dd class="mt-1 text-sm text-navy">{{ detail.accountNumber ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs font-semibold uppercase text-slate-500">Savings vault</dt>
+              <dd class="mt-1 text-sm text-navy">{{ detail.vaultName ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs font-semibold uppercase text-slate-500">Payment channel</dt>
+              <dd class="mt-1 text-sm text-navy">{{ detail.paymentChannel ?? '—' }}</dd>
+            </div>
+            <div class="sm:col-span-2">
+              <dt class="text-xs font-semibold uppercase text-slate-500">Purpose / Description</dt>
+              <dd class="mt-1 text-sm text-navy">{{ detail.purposeOrDescription ?? '—' }}</dd>
+            </div>
+            <div class="sm:col-span-2">
+              <dt class="text-xs font-semibold uppercase text-slate-500">Gateway reference</dt>
+              <dd class="mt-1 break-all text-sm text-navy">{{ detail.externalReference ?? '—' }}</dd>
+            </div>
+            <div v-if="detail.statusNote" class="sm:col-span-2">
+              <dt class="text-xs font-semibold uppercase text-slate-500">Status note</dt>
+              <dd class="mt-1 text-sm text-red-700">{{ detail.statusNote }}</dd>
+            </div>
+          </dl>
+
+          <div class="grid gap-3 sm:grid-cols-2">
+            <div class="rounded-lg border border-slate-200 p-3">
+              <p class="text-xs font-semibold uppercase text-slate-500">Reference No</p>
+              <div class="mt-2 flex items-center justify-between gap-2">
+                <span class="break-all text-sm text-navy">{{ detail.referenceNo ?? '—' }}</span>
+                <button
+                  v-if="detail.referenceNo"
+                  class="shrink-0 text-xs font-semibold text-primary"
+                  type="button"
+                  @click="copyValue(detail.referenceNo, 'Reference No')"
+                >
+                  {{ copiedField === 'Reference No' ? 'Copied' : 'Copy' }}
+                </button>
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-3">
+              <p class="text-xs font-semibold uppercase text-slate-500">Idempotency Key</p>
+              <div class="mt-2 flex items-center justify-between gap-2">
+                <span class="break-all text-sm text-navy">{{ detail.idempotencyKey ?? '—' }}</span>
+                <button
+                  v-if="detail.idempotencyKey"
+                  class="shrink-0 text-xs font-semibold text-primary"
+                  type="button"
+                  @click="copyValue(detail.idempotencyKey, 'Idempotency Key')"
+                >
+                  {{ copiedField === 'Idempotency Key' ? 'Copied' : 'Copy' }}
+                </button>
+              </div>
+            </div>
+          </div>
+          <p v-if="copyError" class="text-sm text-red-700" role="alert">{{ copyError }}</p>
+        </div>
+      </section>
+    </div>
+  </section>
+</template>

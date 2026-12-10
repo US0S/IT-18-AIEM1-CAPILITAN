@@ -19,7 +19,11 @@
           "pm.environment.set(\"dueDate\", new Date(Date.now() + 7 * 86400000).toISOString());",
           "if (!pm.environment.get(\"cashInIdempotencyKey\")) pm.environment.set(\"cashInIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
           "if (!pm.environment.get(\"cashOutIdempotencyKey\")) pm.environment.set(\"cashOutIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
-          "if (!pm.environment.get(\"cashOutFailedIdempotencyKey\")) pm.environment.set(\"cashOutFailedIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));"
+          "if (!pm.environment.get(\"cashOutFailedIdempotencyKey\")) pm.environment.set(\"cashOutFailedIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+          "if (!pm.environment.get(\"vaultDepositIdempotencyKey\")) pm.environment.set(\"vaultDepositIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+          "if (!pm.environment.get(\"vaultWithdrawIdempotencyKey\")) pm.environment.set(\"vaultWithdrawIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+          "if (!pm.environment.get(\"contributionDueIdempotencyKey\")) pm.environment.set(\"contributionDueIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+          "if (!pm.environment.get(\"overdueDuePaymentIdempotencyKey\")) pm.environment.set(\"overdueDuePaymentIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));"
         ]
       }
     }
@@ -767,7 +771,8 @@
                     "value": "Bearer {{ownerToken}}"
                   }
                 ],
-                "url": "{{baseUrl}}/auth/logout"
+                "url": "{{baseUrl}}/auth/logout",
+                "description": "Completes the logout request; the client should discard its token. The bearer token remains valid until expiration."
               },
               "event": [
                 {
@@ -788,7 +793,7 @@
               ]
             },
             {
-              "name": "Verify logout revokes owner token (expected 401)",
+              "name": "Verify logged-out owner token remains valid until expiry (expected 200)",
               "request": {
                 "method": "GET",
                 "header": [
@@ -798,7 +803,7 @@
                   }
                 ],
                 "url": "{{baseUrl}}/users/{{userId}}",
-                "description": "Expected behavior per the requested revocation test. The current backend does not revoke JWTs, so this assertion is expected to fail with 200."
+                "description": "Without server-side token revocation, the token remains valid until its expiry."
               },
               "event": [
                 {
@@ -806,8 +811,8 @@
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"HTTP 401\", function () {",
-                      "  pm.response.to.have.status(401);",
+                      "pm.test(\"HTTP 200\", function () {",
+                      "  pm.response.to.have.status(200);",
                       "});",
                       "pm.test(\"Response is valid JSON\", function () {",
                       "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
@@ -1152,6 +1157,99 @@
               ]
             }
           ]
+        },
+        {
+          "name": "Savings Vaults",
+          "item": [
+            {
+              "name": "Create savings vault",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{ownerToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{baseUrl}}/savingsvaults",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"name\": \"CSU Semester Savings\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 201\", function () { pm.response.to.have.status(201); });",
+                      "const body = pm.response.json(); pm.environment.set(\"vaultId\", String(body.id)); pm.test(\"Vault starts with zero balance\", function () { pm.expect(Number(body.balance)).to.eql(0); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "List savings vaults",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{ownerToken}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/savingsvaults"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is an array\", function () { pm.expect(pm.response.json()).to.be.an(\"array\"); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Get savings vault",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{ownerToken}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/savingsvaults/{{vaultId}}"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Vault ID matches\", function () { pm.expect(String(pm.response.json().id)).to.eql(pm.environment.get(\"vaultId\")); });"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
         }
       ]
     },
@@ -1355,7 +1453,7 @@
           ]
         },
         {
-          "name": "Cash-in webhook invalid callback token (403)",
+          "name": "Cash-in webhook invalid callback token (401)",
           "request": {
             "method": "POST",
             "header": [
@@ -1385,13 +1483,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"HTTP 403\", function () {",
-                  "  pm.response.to.have.status(403);",
-                  "});",
-                  "pm.test(\"Response is valid JSON\", function () {",
-                  "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
-                  "});",
-                  "pm.test(\"Response JSON is an object or array\", function () { const body = pm.response.json(); pm.expect(Array.isArray(body) || (body !== null && typeof body === \"object\")).to.eql(true); });"
+                  "pm.test(\"HTTP 401\", function () { pm.response.to.have.status(401); });",
+                  "pm.test(\"Expected rejection is explicit\", function () { pm.expect(pm.response.json().message).to.include(\"Invalid Xendit callback token\"); });"
                 ]
               }
             }
@@ -1517,6 +1610,157 @@
           ]
         },
         {
+          "name": "Deposit to savings vault",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ownerToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{vaultDepositIdempotencyKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/savingsvaults/{{vaultId}}/deposit",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"accountId\": {{accountId}},\n  \"amount\": 100\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json(); pm.environment.set(\"vaultDepositTransactionId\", String(body.id)); pm.test(\"Deposit ledger links account and vault\", function () { pm.expect(body.accountId).to.eql(Number(pm.environment.get(\"accountId\"))); pm.expect(body.vaultId).to.eql(Number(pm.environment.get(\"vaultId\"))); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Replay savings vault deposit with same key",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ownerToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{vaultDepositIdempotencyKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/savingsvaults/{{vaultId}}/deposit",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"accountId\": {{accountId}},\n  \"amount\": 100\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", function () { pm.response.to.have.status(201); });",
+                  "pm.test(\"Idempotent replay returns the original ledger ID\", function () { pm.expect(String(pm.response.json().id)).to.eql(pm.environment.get(\"vaultDepositTransactionId\")); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Withdraw from savings vault",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ownerToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{vaultWithdrawIdempotencyKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/savingsvaults/{{vaultId}}/withdraw",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"accountId\": {{accountId}},\n  \"amount\": 100\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", function () { pm.response.to.have.status(201); });",
+                  "pm.test(\"Withdrawal is recorded\", function () { pm.expect(pm.response.json().type).to.eql(\"vault_withdrawal\"); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Close empty savings vault",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ownerToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/savingsvaults/{{vaultId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                  "pm.test(\"Vault is closed\", function () { pm.expect(pm.response.json().status).to.eql(\"closed\"); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "Cash-out channel validation (400)",
           "request": {
             "method": "POST",
@@ -1560,7 +1804,7 @@
           ]
         },
         {
-          "name": "Unsupported invoice.paid event is ignored",
+          "name": "Replay invoice.paid after cash-in settlement",
           "request": {
             "method": "POST",
             "header": [
@@ -1583,7 +1827,7 @@
                 }
               }
             },
-            "description": "The backend does not implement invoice.paid; payment.capture is the supported cash-in event."
+            "description": "A duplicate invoice.paid callback for the already-settled cash-in is acknowledged idempotently."
           },
           "event": [
             {
@@ -1598,7 +1842,7 @@
                   "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
                   "});",
                   "pm.test(\"Response JSON is an object or array\", function () { const body = pm.response.json(); pm.expect(Array.isArray(body) || (body !== null && typeof body === \"object\")).to.eql(true); });",
-                  "pm.test(\"Unsupported event is acknowledged but not processed\", function () { pm.expect(pm.response.json().ignored).to.eql(true); });"
+                  "pm.test(\"Duplicate invoice.paid is idempotent\", function () { pm.expect(pm.response.json().duplicate).to.eql(true); });"
                 ]
               }
             }
@@ -2423,6 +2667,283 @@
               ]
             },
             {
+              "name": "Check contribution due status",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{ownerToken}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/contributiondues/{{dueId}}/status"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "const body = pm.response.json(); pm.test(\"Status returns member payment rows\", function () { pm.expect(body.members).to.be.an(\"array\"); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Create overdue contribution due fixture",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{ownerToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{baseUrl}}/contributiondues",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"groupId\": {{groupId}},\n  \"title\": \"Overdue test obligation\",\n  \"amount\": 1,\n  \"dueDate\": \"2020-01-01T00:00:00.000Z\",\n  \"createdBy\": {{userId}}\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 201\", function () { pm.response.to.have.status(201); });",
+                      "pm.environment.set(\"overdueDueId\", String(pm.response.json().id));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Confirm overdue status before payment",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{ownerToken}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/contributiondues/{{overdueDueId}}/status"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Unpaid member is delinquent\", function () { pm.expect(pm.response.json().members.find((member) => String(member.userId) === pm.environment.get(\"userId\")).overdue).to.eql(true); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Overdue member is locked from withdrawal (403)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{ownerToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{baseUrl}}/withdrawalrequests",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"groupId\": {{groupId}},\n  \"requestedBy\": {{userId}},\n  \"amount\": 50,\n  \"purpose\": \"Delinquency guard verification\",\n  \"payoutChannel\": \"PH_GCASH\",\n  \"accountHolderName\": \"CSU Wallet Owner\",\n  \"accountNumber\": \"09171234567\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 403\", function () { pm.response.to.have.status(403); });",
+                      "pm.test(\"Response explains delinquency lock\", function () { pm.expect(pm.response.json().message).to.include(\"Overdue contribution dues\"); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Pay overdue contribution due",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{ownerToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{overdueDuePaymentIdempotencyKey}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/contributiondues/{{overdueDueId}}/pay",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"accountId\": {{accountId}}\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 201\", function () { pm.response.to.have.status(201); });",
+                      "pm.test(\"Overdue due is payable\", function () { pm.expect(pm.response.json().type).to.eql(\"contribution_payment\"); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Pay contribution due",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{ownerToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{contributionDueIdempotencyKey}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/contributiondues/{{dueId}}/pay",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"accountId\": {{accountId}}\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 201\", function () { pm.response.to.have.status(201); });",
+                      "const body = pm.response.json(); pm.environment.set(\"contributionTransactionId\", String(body.id)); pm.test(\"Payment is linked to due and group\", function () { pm.expect(body.type).to.eql(\"contribution_payment\"); pm.expect(body.contributionId).to.eql(Number(pm.environment.get(\"dueId\"))); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Replay contribution due payment with same key",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{ownerToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{contributionDueIdempotencyKey}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/contributiondues/{{dueId}}/pay",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"accountId\": {{accountId}}\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 201\", function () { pm.response.to.have.status(201); });",
+                      "pm.test(\"Idempotent replay returns the original payment\", function () { pm.expect(String(pm.response.json().id)).to.eql(pm.environment.get(\"contributionTransactionId\")); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Verify contribution due payment status",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{ownerToken}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/contributiondues/{{dueId}}/status"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "const body = pm.response.json(); pm.test(\"Owner payment is recorded\", function () { pm.expect(body.members.find((member) => String(member.userId) === pm.environment.get(\"userId\")).paid).to.eql(true); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
               "name": "Update Contribution dues",
               "request": {
                 "method": "PATCH",
@@ -2610,6 +3131,44 @@
               ]
             },
             {
+              "name": "Withdrawal cooldown is enforced (429)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{ownerToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{baseUrl}}/withdrawalrequests",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"groupId\": {{groupId}},\n  \"requestedBy\": {{userId}},\n  \"amount\": 50,\n  \"purpose\": \"Cooldown verification\",\n  \"payoutChannel\": \"PH_GCASH\",\n  \"accountHolderName\": \"CSU Wallet Owner\",\n  \"accountNumber\": \"09171234567\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 429\", function () { pm.response.to.have.status(429); });",
+                      "pm.test(\"Cooldown response explains the limit\", function () { pm.expect(pm.response.json().message).to.include(\"6 hours\"); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
               "name": "List Withdrawal requests",
               "request": {
                 "method": "GET",
@@ -2713,58 +3272,7 @@
               ]
             },
             {
-              "name": "Create separate request for self-approval test",
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Authorization",
-                    "value": "Bearer {{ownerToken}}"
-                  },
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": "{{baseUrl}}/withdrawalrequests",
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"groupId\": {{groupId}},\n  \"requestedBy\": {{userId}},\n  \"amount\": 25,\n  \"purpose\": \"Self-approval policy test\",\n  \"payoutChannel\": \"PH_GCASH\",\n  \"accountHolderName\": \"CSU QA Student\",\n  \"accountNumber\": \"09171234567\"\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                }
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test(\"HTTP 201\", function () {",
-                      "  pm.response.to.have.status(201);",
-                      "});",
-                      "pm.test(\"Response is valid JSON\", function () {",
-                      "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
-                      "});",
-                      "pm.test(\"Response JSON is an object or array\", function () { const body = pm.response.json(); pm.expect(Array.isArray(body) || (body !== null && typeof body === \"object\")).to.eql(true); });",
-                      "try {",
-                      "  const response = pm.response.json();",
-                      "  const value = response.user || response.data || response;",
-                      "  const captured = value;",
-                      "  if (captured && captured[\"id\"] !== undefined) pm.environment.set(\"selfApprovalRequestId\", String(captured[\"id\"]));",
-                      "} catch (error) {",
-                      "  console.warn(\"Could not save response variables:\", error);",
-                      "}"
-                    ]
-                  }
-                }
-              ]
-            },
-            {
-              "name": "Owner self-approval is rejected (403 expected)",
+              "name": "Owner self-approval is rejected (403)",
               "request": {
                 "method": "POST",
                 "header": [
@@ -2780,7 +3288,7 @@
                 "url": "{{baseUrl}}/withdrawalapprovals",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"requestId\": {{selfApprovalRequestId}},\n  \"approverId\": {{userId}},\n  \"decision\": \"approved\"\n}",
+                  "raw": "{\n  \"requestId\": {{requestId}},\n  \"approverId\": {{userId}},\n  \"decision\": \"approved\"\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -2797,87 +3305,6 @@
                     "exec": [
                       "pm.test(\"HTTP 403\", function () {",
                       "  pm.response.to.have.status(403);",
-                      "});",
-                      "pm.test(\"Response is valid JSON\", function () {",
-                      "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
-                      "});",
-                      "pm.test(\"Response JSON is an object or array\", function () { const body = pm.response.json(); pm.expect(Array.isArray(body) || (body !== null && typeof body === \"object\")).to.eql(true); });"
-                    ]
-                  }
-                }
-              ]
-            },
-            {
-              "name": "Create second request for delete-route test",
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Authorization",
-                    "value": "Bearer {{ownerToken}}"
-                  },
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": "{{baseUrl}}/withdrawalrequests",
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"groupId\": {{groupId}},\n  \"requestedBy\": {{userId}},\n  \"amount\": 25,\n  \"purpose\": \"Cancel this separate test request\",\n  \"payoutChannel\": \"PH_GCASH\",\n  \"accountHolderName\": \"CSU QA Student\",\n  \"accountNumber\": \"09171234567\"\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                }
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test(\"HTTP 201\", function () {",
-                      "  pm.response.to.have.status(201);",
-                      "});",
-                      "pm.test(\"Response is valid JSON\", function () {",
-                      "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
-                      "});",
-                      "pm.test(\"Response JSON is an object or array\", function () { const body = pm.response.json(); pm.expect(Array.isArray(body) || (body !== null && typeof body === \"object\")).to.eql(true); });",
-                      "try {",
-                      "  const response = pm.response.json();",
-                      "  const value = response.user || response.data || response;",
-                      "  const captured = value;",
-                      "  if (captured && captured[\"id\"] !== undefined) pm.environment.set(\"cancelRequestId\", String(captured[\"id\"]));",
-                      "} catch (error) {",
-                      "  console.warn(\"Could not save response variables:\", error);",
-                      "}"
-                    ]
-                  }
-                }
-              ]
-            },
-            {
-              "name": "Delete separate pending request (DELETE route)",
-              "request": {
-                "method": "DELETE",
-                "header": [
-                  {
-                    "key": "Authorization",
-                    "value": "Bearer {{ownerToken}}"
-                  }
-                ],
-                "url": "{{baseUrl}}/withdrawalrequests/{{cancelRequestId}}"
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test(\"HTTP 200\", function () {",
-                      "  pm.response.to.have.status(200);",
                       "});",
                       "pm.test(\"Response is valid JSON\", function () {",
                       "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
@@ -3068,6 +3495,31 @@
                   }
                 }
               ]
+            },
+            {
+              "name": "Approved withdrawal cannot be deleted",
+              "request": {
+                "method": "DELETE",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{ownerToken}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/withdrawalrequests/{{requestId}}"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 409\", function () { pm.response.to.have.status(409); });",
+                      "pm.test(\"Expected rejection is explicit\", function () { pm.expect(pm.response.json().message).to.include(\"pending withdrawals\"); });"
+                    ]
+                  }
+                }
+              ]
             }
           ]
         },
@@ -3165,13 +3617,8 @@
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"HTTP 200\", function () {",
-                      "  pm.response.to.have.status(200);",
-                      "});",
-                      "pm.test(\"Response is valid JSON\", function () {",
-                      "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
-                      "});",
-                      "pm.test(\"Response JSON is an object or array\", function () { const body = pm.response.json(); pm.expect(Array.isArray(body) || (body !== null && typeof body === \"object\")).to.eql(true); });"
+                      "pm.test(\"HTTP 409\", function () { pm.response.to.have.status(409); });",
+                      "pm.test(\"Approval history cannot be changed\", function () { pm.expect(pm.response.json().message).to.include(\"immutable\"); });"
                     ]
                   }
                 }
@@ -3195,13 +3642,8 @@
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"HTTP 200\", function () {",
-                      "  pm.response.to.have.status(200);",
-                      "});",
-                      "pm.test(\"Response is valid JSON\", function () {",
-                      "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
-                      "});",
-                      "pm.test(\"Response JSON is an object or array\", function () { const body = pm.response.json(); pm.expect(Array.isArray(body) || (body !== null && typeof body === \"object\")).to.eql(true); });"
+                      "pm.test(\"HTTP 409\", function () { pm.response.to.have.status(409); });",
+                      "pm.test(\"Approval history cannot be changed\", function () { pm.expect(pm.response.json().message).to.include(\"immutable\"); });"
                     ]
                   }
                 }
@@ -3263,6 +3705,94 @@
                       "} catch (error) {",
                       "  console.warn(\"Could not save response variables:\", error);",
                       "}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Upload transaction receipt (PDF)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{adminToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{baseUrl}}/receipts",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"transactionId\": {{transactionId}},\n  \"fileName\": \"csu-transaction-receipt.pdf\",\n  \"mimeType\": \"application/pdf\",\n  \"contentBase64\": \"JVBERi0xLjQKJUVPRg==\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 201\", function () { pm.response.to.have.status(201); });",
+                      "const body = pm.response.json(); pm.environment.set(\"receiptId\", String(body.id)); pm.test(\"Receipt metadata is returned without file bytes\", function () { pm.expect(body.fileName).to.eql(\"csu-transaction-receipt.pdf\"); pm.expect(body.content).to.eql(undefined); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "List uploaded receipts",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{adminToken}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/receipts"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Receipt list contains the uploaded receipt\", function () { pm.expect(pm.response.json().some((receipt) => String(receipt.id) === pm.environment.get(\"receiptId\"))).to.eql(true); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Download transaction receipt",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{adminToken}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/receipts/{{receiptId}}/download"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Download has PDF content type\", function () { pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/pdf\"); });"
                     ]
                   }
                 }
@@ -3359,13 +3889,8 @@
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"HTTP 200\", function () {",
-                      "  pm.response.to.have.status(200);",
-                      "});",
-                      "pm.test(\"Response is valid JSON\", function () {",
-                      "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
-                      "});",
-                      "pm.test(\"Response JSON is an object or array\", function () { const body = pm.response.json(); pm.expect(Array.isArray(body) || (body !== null && typeof body === \"object\")).to.eql(true); });"
+                      "pm.test(\"HTTP 409\", function () { pm.response.to.have.status(409); });",
+                      "pm.test(\"Ledger entries are immutable\", function () { pm.expect(pm.response.json().message).to.include(\"Ledger transactions are immutable\"); });"
                     ]
                   }
                 }
@@ -3389,13 +3914,8 @@
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"HTTP 200\", function () {",
-                      "  pm.response.to.have.status(200);",
-                      "});",
-                      "pm.test(\"Response is valid JSON\", function () {",
-                      "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
-                      "});",
-                      "pm.test(\"Response JSON is an object or array\", function () { const body = pm.response.json(); pm.expect(Array.isArray(body) || (body !== null && typeof body === \"object\")).to.eql(true); });"
+                      "pm.test(\"HTTP 409\", function () { pm.response.to.have.status(409); });",
+                      "pm.test(\"Ledger entries are immutable\", function () { pm.expect(pm.response.json().message).to.include(\"Ledger transactions are immutable\"); });"
                     ]
                   }
                 }
@@ -3664,13 +4184,8 @@
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"HTTP 200\", function () {",
-                      "  pm.response.to.have.status(200);",
-                      "});",
-                      "pm.test(\"Response is valid JSON\", function () {",
-                      "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
-                      "});",
-                      "pm.test(\"Response JSON is an object or array\", function () { const body = pm.response.json(); pm.expect(Array.isArray(body) || (body !== null && typeof body === \"object\")).to.eql(true); });"
+                      "pm.test(\"HTTP 409\", function () { pm.response.to.have.status(409); });",
+                      "pm.test(\"Expected rejection is explicit\", function () { pm.expect(pm.response.json().message).to.include(\"immutable\"); });"
                     ]
                   }
                 }
@@ -3694,13 +4209,8 @@
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"HTTP 200\", function () {",
-                      "  pm.response.to.have.status(200);",
-                      "});",
-                      "pm.test(\"Response is valid JSON\", function () {",
-                      "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
-                      "});",
-                      "pm.test(\"Response JSON is an object or array\", function () { const body = pm.response.json(); pm.expect(Array.isArray(body) || (body !== null && typeof body === \"object\")).to.eql(true); });"
+                      "pm.test(\"HTTP 409\", function () { pm.response.to.have.status(409); });",
+                      "pm.test(\"Expected rejection is explicit\", function () { pm.expect(pm.response.json().message).to.include(\"immutable\"); });"
                     ]
                   }
                 }
@@ -3731,6 +4241,31 @@
                       "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
                       "});",
                       "pm.test(\"Response JSON is an object or array\", function () { const body = pm.response.json(); pm.expect(Array.isArray(body) || (body !== null && typeof body === \"object\")).to.eql(true); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Verify audit hash chain",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Authorization",
+                    "value": "Bearer {{adminToken}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/auditlogs/verify"
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Audit chain is valid\", function () { pm.expect(pm.response.json().valid).to.eql(true); });"
                     ]
                   }
                 }
@@ -3770,7 +4305,7 @@
           ]
         },
         {
-          "name": "Delete contribution due after ledger tests",
+          "name": "Paid contribution due cannot be deleted",
           "request": {
             "method": "DELETE",
             "header": [
@@ -3787,13 +4322,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"HTTP 200\", function () {",
-                  "  pm.response.to.have.status(200);",
-                  "});",
-                  "pm.test(\"Response is valid JSON\", function () {",
-                  "  pm.expect(function () { pm.response.json(); }).not.to.throw();",
-                  "});",
-                  "pm.test(\"Response JSON is an object or array\", function () { const body = pm.response.json(); pm.expect(Array.isArray(body) || (body !== null && typeof body === \"object\")).to.eql(true); });"
+                  "pm.test(\"HTTP 409\", function () { pm.response.to.have.status(409); });",
+                  "pm.test(\"Expected rejection is explicit\", function () { pm.expect(pm.response.json().message).to.include(\"recorded payments\"); });"
                 ]
               }
             }

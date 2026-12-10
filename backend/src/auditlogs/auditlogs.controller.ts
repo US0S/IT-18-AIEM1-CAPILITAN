@@ -1,22 +1,26 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Param,
+  Query,
+} from '@nestjs/common';
 import { AuditlogsService } from './auditlogs.service';
-import { CreateAuditlogDto } from './dto/create-auditlog.dto';
-import { UpdateAuditlogDto } from './dto/update-auditlog.dto';
 import { Roles } from '../auth/roles.decorator';
+import type { ListQuery } from '../common/list-query';
 
 @Controller('auditlogs')
 @Roles('admin')
 export class AuditlogsController {
   constructor(private readonly auditlogsService: AuditlogsService) {}
 
-  @Post()
-  create(@Body() createAuditlogDto: CreateAuditlogDto) {
-    return this.auditlogsService.create(createAuditlogDto);
+  @Get('verify')
+  verify() {
+    return this.auditlogsService.verify();
   }
 
   @Get()
-  findAll() {
-    return this.auditlogsService.findAll();
+  findAll(@Query() query: ListQuery) {
+    return this.auditlogsService.findAll(query);
   }
 
   @Get(':id')
@@ -24,13 +28,4 @@ export class AuditlogsController {
     return this.auditlogsService.findOne(+id);
   }
 
-  @Patch(':id')
-  update(@Param('id') id: string, @Body() updateAuditlogDto: UpdateAuditlogDto) {
-    return this.auditlogsService.update(+id, updateAuditlogDto);
-  }
-
-  @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.auditlogsService.remove(+id);
-  }
 }

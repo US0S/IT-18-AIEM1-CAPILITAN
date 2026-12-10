@@ -27,21 +27,49 @@ enum WithdrawalRequestStatus {
   rejected
 }
 
+enum MemberKickRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum MemberKickDecision {
+  APPROVE
+  REJECT
+}
+
 model User {
-  id                  Int                  @id @default(autoincrement())
-  fullName            String               @map("full_name") @db.VarChar(100)
-  email               String               @unique @db.VarChar(100)
-  passwordHash        String               @map("password_hash") @db.VarChar(255)
-  role                String               @default("member") @db.VarChar(50)
-  isActive            Boolean              @default(true) @map("is_active")
-  createdAt           DateTime             @default(now()) @map("created_at") @db.Timestamp
-  ownedWallets        GroupWallet[]        @relation("WalletOwner")
-  memberships         GroupMember[]
-  accounts            Account[]
-  withdrawalRequests  WithdrawalRequest[]  @relation("RequestedBy")
-  withdrawalApprovals WithdrawalApproval[] @relation("Approver")
-  createdDues         ContributionDue[]    @relation("CreatedBy")
-  auditLogs           AuditLog[]
+  id                    Int                   @id @default(autoincrement())
+  fullName              String                @map("full_name") @db.VarChar(100)
+  firstName             String?               @map("first_name") @db.VarChar(100)
+  lastName              String?               @map("last_name") @db.VarChar(100)
+  nickname              String?               @db.VarChar(50)
+  studentId             String?               @map("student_id") @db.VarChar(50)
+  program               String?               @db.VarChar(100)
+  yearLevel             String?               @map("year_level") @db.VarChar(30)
+  bio                   String?               @db.VarChar(500)
+  contactNumber         String?               @map("contact_number") @db.VarChar(30)
+  address               String?               @db.VarChar(255)
+  email                 String                @unique @db.VarChar(100)
+  passwordHash          String                @map("password_hash") @db.VarChar(255)
+  role                  String                @default("member") @db.VarChar(50)
+  isActive              Boolean               @default(true) @map("is_active")
+  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamp
+  ownedWallets          GroupWallet[]         @relation("WalletOwner")
+  memberships           GroupMember[]
+  accounts              Account[]
+  withdrawalRequests    WithdrawalRequest[]   @relation("RequestedBy")
+  withdrawalApprovals   WithdrawalApproval[]  @relation("Approver")
+  createdDues           ContributionDue[]     @relation("CreatedBy")
+  auditLogs             AuditLog[]
+  savingsVaults         SavingsVault[]
+  contributionPayments  ContributionPayment[]
+  receipts              Receipt[]
+  revokedTokens         RevokedToken[]
+  initiatedKickRequests MemberKickRequest[]   @relation("KickRequestInitiator")
+  targetedKickRequests  MemberKickRequest[]   @relation("KickRequestTarget")
+  memberKickApprovals   MemberKickApproval[]
 
   @@map("users")
 }
@@ -72,6 +100,7 @@ model GroupWallet {
   withdrawalRequests WithdrawalRequest[]
   contributionDues   ContributionDue[]
   transactions       Transaction[]
+  memberKickRequests MemberKickRequest[]
 
   @@map("group_wallets")
 }
@@ -90,20 +119,21 @@ model GroupMember {
 }
 
 model WithdrawalRequest {
-  id                      Int                     @id @default(autoincrement())
-  groupId                 Int                     @map("group_id")
-  requestedBy             Int                     @map("requested_by")
-  amount                  Decimal                 @db.Decimal(15, 2)
-  purpose                 String                  @db.Text
-  status                  WithdrawalRequestStatus @default(pending)
-  payoutChannel           String?                 @map("payout_channel") @db.VarChar(30)
-  payoutAccountHolderName String?                 @map("payout_account_holder_name") @db.VarChar(100)
-  payoutAccountNumber     String?                 @map("payout_account_number") @db.VarChar(100)
-  createdAt               DateTime                @default(now()) @map("created_at") @db.Timestamp
-  group                   GroupWallet             @relation(fields: [groupId], references: [id])
-  requester               User                    @relation("RequestedBy", fields: [requestedBy], references: [id])
-  approvals               WithdrawalApproval[]
-  transactions            Transaction[]
+  id                        Int                     @id @default(autoincrement())
+  groupId                   Int                     @map("group_id")
+  requestedBy               Int                     @map("requested_by")
+  amount                    Decimal                 @db.Decimal(15, 2)
+  purpose                   String                  @db.Text
+  status                    WithdrawalRequestStatus @default(pending)
+  approvalsRequiredSnapshot Int                     @default(2) @map("approvals_required_snapshot")
+  payoutChannel             String?                 @map("payout_channel") @db.VarChar(30)
+  payoutAccountHolderName   String?                 @map("payout_account_holder_name") @db.VarChar(100)
+  payoutAccountNumber       String?                 @map("payout_account_number") @db.VarChar(100)
+  createdAt                 DateTime                @default(now()) @map("created_at") @db.Timestamp
+  group                     GroupWallet             @relation(fields: [groupId], references: [id])
+  requester                 User                    @relation("RequestedBy", fields: [requestedBy], references: [id])
+  approvals                 WithdrawalApproval[]
+  transactions              Transaction[]
 
   @@map("withdrawal_requests")
 }
@@ -121,46 +151,141 @@ model WithdrawalApproval {
   @@map("withdrawal_approvals")
 }
 
+model MemberKickRequest {
+  id                Int                     @id @default(autoincrement())
+  groupId           Int                     @map("group_id")
+  targetUserId      Int                     @map("target_user_id")
+  initiatedBy       Int                     @map("initiated_by")
+  reason            String?                 @db.Text
+  approvalsRequired Int                     @default(2) @map("approvals_required")
+  status            MemberKickRequestStatus @default(PENDING)
+  createdAt         DateTime                @default(now()) @map("created_at") @db.Timestamp
+  group             GroupWallet             @relation(fields: [groupId], references: [id])
+  targetUser        User                    @relation("KickRequestTarget", fields: [targetUserId], references: [id])
+  initiator         User                    @relation("KickRequestInitiator", fields: [initiatedBy], references: [id])
+  approvals         MemberKickApproval[]
+
+  @@index([groupId, status])
+  @@index([targetUserId, status])
+  @@map("member_kick_requests")
+}
+
+model MemberKickApproval {
+  id            Int                @id @default(autoincrement())
+  kickRequestId Int                @map("kick_request_id")
+  voterId       Int                @map("voter_id")
+  decision      MemberKickDecision
+  decidedAt     DateTime           @default(now()) @map("decided_at") @db.Timestamp
+  kickRequest   MemberKickRequest  @relation(fields: [kickRequestId], references: [id])
+  voter         User               @relation(fields: [voterId], references: [id])
+
+  @@unique([kickRequestId, voterId])
+  @@map("member_kick_approvals")
+}
+
 model ContributionDue {
-  id           Int           @id @default(autoincrement())
-  groupId      Int           @map("group_id")
-  title        String        @db.VarChar(100)
-  amount       Decimal       @db.Decimal(15, 2)
-  dueDate      DateTime      @map("due_date") @db.Date
-  createdBy    Int           @map("created_by")
-  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamp
-  group        GroupWallet   @relation(fields: [groupId], references: [id])
-  creator      User          @relation("CreatedBy", fields: [createdBy], references: [id])
+  id           Int                   @id @default(autoincrement())
+  groupId      Int                   @map("group_id")
+  title        String                @db.VarChar(100)
+  amount       Decimal               @db.Decimal(15, 2)
+  dueDate      DateTime              @map("due_date") @db.Date
+  createdBy    Int                   @map("created_by")
+  createdAt    DateTime              @default(now()) @map("created_at") @db.Timestamp
+  group        GroupWallet           @relation(fields: [groupId], references: [id])
+  creator      User                  @relation("CreatedBy", fields: [createdBy], references: [id])
   transactions Transaction[]
+  payments     ContributionPayment[]
 
   @@map("contribution_dues")
 }
 
 model Transaction {
-  id                  Int                @id @default(autoincrement())
-  type                String             @db.VarChar(50)
-  amount              Decimal            @db.Decimal(15, 2)
-  status              TransactionStatus  @default(pending)
-  accountId           Int?               @map("account_id")
-  withdrawalRequestId Int?               @map("withdrawal_request_id")
-  groupId             Int?               @map("group_id")
-  contributionId      Int?               @map("contribution_id")
-  referenceNo         String?            @unique @map("reference_no") @db.VarChar(50)
-  idempotencyKey      String?            @unique @map("idempotency_key") @db.VarChar(100)
-  paymentStatus       PaymentStatus?     @map("payment_status")
-  paymentChannel      String?            @map("payment_channel") @db.VarChar(30)
-  paymentReturnUrl    String?            @map("payment_return_url") @db.Text
-  providerId          String?            @map("provider_id") @db.VarChar(100)
-  checkoutUrl         String?            @map("checkout_url") @db.Text
-  payoutChannel       String?            @map("payout_channel") @db.VarChar(30)
-  payoutDetailsHash   String?            @map("payout_details_hash") @db.VarChar(64)
-  createdAt           DateTime           @default(now()) @map("created_at") @db.Timestamp
-  account             Account?           @relation(fields: [accountId], references: [id])
-  withdrawalRequest   WithdrawalRequest? @relation(fields: [withdrawalRequestId], references: [id])
-  group               GroupWallet?       @relation(fields: [groupId], references: [id])
-  contribution        ContributionDue?   @relation(fields: [contributionId], references: [id])
+  id                  Int                  @id @default(autoincrement())
+  type                String               @db.VarChar(50)
+  amount              Decimal              @db.Decimal(15, 2)
+  status              TransactionStatus    @default(pending)
+  statusNote          String?              @map("status_note") @db.Text
+  accountId           Int?                 @map("account_id")
+  withdrawalRequestId Int?                 @map("withdrawal_request_id")
+  groupId             Int?                 @map("group_id")
+  contributionId      Int?                 @map("contribution_id")
+  vaultId             Int?                 @map("vault_id")
+  referenceNo         String?              @unique @map("reference_no") @db.VarChar(50)
+  idempotencyKey      String?              @unique @map("idempotency_key") @db.VarChar(100)
+  paymentStatus       PaymentStatus?       @map("payment_status")
+  paymentChannel      String?              @map("payment_channel") @db.VarChar(30)
+  paymentReturnUrl    String?              @map("payment_return_url") @db.Text
+  providerId          String?              @map("provider_id") @db.VarChar(100)
+  checkoutUrl         String?              @map("checkout_url") @db.Text
+  payoutChannel       String?              @map("payout_channel") @db.VarChar(30)
+  payoutDetailsHash   String?              @map("payout_details_hash") @db.VarChar(64)
+  createdAt           DateTime             @default(now()) @map("created_at") @db.Timestamp
+  account             Account?             @relation(fields: [accountId], references: [id])
+  withdrawalRequest   WithdrawalRequest?   @relation(fields: [withdrawalRequestId], references: [id])
+  group               GroupWallet?         @relation(fields: [groupId], references: [id])
+  contribution        ContributionDue?     @relation(fields: [contributionId], references: [id])
+  vault               SavingsVault?        @relation(fields: [vaultId], references: [id])
+  contributionPayment ContributionPayment?
+  receipts            Receipt[]
 
   @@map("transactions")
+}
+
+model SavingsVault {
+  id            Int           @id @default(autoincrement())
+  userId        Int           @map("user_id")
+  name          String        @db.VarChar(100)
+  balance       Decimal       @default(0.00) @db.Decimal(15, 2)
+  interestRate  Decimal       @default(0.0625) @map("interest_rate") @db.Decimal(6, 4)
+  lastAccruedAt DateTime      @default(now()) @map("last_accrued_at") @db.Timestamp
+  status        String        @default("active") @db.VarChar(20)
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamp
+  user          User          @relation(fields: [userId], references: [id])
+  transactions  Transaction[]
+
+  @@map("savings_vaults")
+}
+
+model RevokedToken {
+  id        Int      @id @default(autoincrement())
+  jti       String   @unique @db.VarChar(36)
+  userId    Int      @map("user_id")
+  expiresAt DateTime @map("expires_at") @db.Timestamp
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamp
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@map("revoked_tokens")
+}
+
+model ContributionPayment {
+  id            Int             @id @default(autoincrement())
+  dueId         Int             @map("due_id")
+  userId        Int             @map("user_id")
+  transactionId Int             @unique @map("transaction_id")
+  paidAt        DateTime        @default(now()) @map("paid_at") @db.Timestamp
+  createdAt     DateTime        @default(now()) @map("created_at") @db.Timestamp
+  due           ContributionDue @relation(fields: [dueId], references: [id])
+  user          User            @relation(fields: [userId], references: [id])
+  transaction   Transaction     @relation(fields: [transactionId], references: [id])
+
+  @@unique([dueId, userId])
+  @@map("contribution_payments")
+}
+
+model Receipt {
+  id            Int         @id @default(autoincrement())
+  transactionId Int         @map("transaction_id")
+  userId        Int         @map("user_id")
+  fileName      String      @map("file_name") @db.VarChar(255)
+  mimeType      String      @map("mime_type") @db.VarChar(100)
+  content       Bytes
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamp
+  transaction   Transaction @relation(fields: [transactionId], references: [id])
+  user          User        @relation(fields: [userId], references: [id])
+
+  @@index([transactionId])
+  @@map("receipts")
 }
 
 model AuditLog {

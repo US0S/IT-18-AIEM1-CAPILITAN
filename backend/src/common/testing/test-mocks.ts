@@ -13,6 +13,7 @@ const createMockModel = () => ({
   findMany: createMockMethod(),
   findUnique: createMockMethod(),
   findUniqueOrThrow: createMockMethod(),
+  groupBy: createMockMethod(),
   update: createMockMethod(),
   updateMany: createMockMethod(),
   upsert: createMockMethod(),
@@ -23,8 +24,14 @@ export function createMockPrismaService() {
     account: createMockModel(),
     auditLog: createMockModel(),
     contributionDue: createMockModel(),
+    contributionPayment: createMockModel(),
     groupMember: createMockModel(),
     groupWallet: createMockModel(),
+    memberKickApproval: createMockModel(),
+    memberKickRequest: createMockModel(),
+    receipt: createMockModel(),
+    revokedToken: createMockModel(),
+    savingsVault: createMockModel(),
     transaction: createMockModel(),
     user: createMockModel(),
     withdrawalApproval: createMockModel(),
@@ -54,22 +61,10 @@ export function createMockXenditService() {
     getBalance: jest.fn(),
     getTransactions: jest.fn(),
     handleWebhook: jest.fn(),
+    reconcileCashOuts: jest.fn(),
     recordPaymentAudit: jest.fn(),
+    syncCashIn: jest.fn(),
     submitApprovedGroupWithdrawal: jest.fn(),
-  };
-}
-
-export function createMockRedisService() {
-  return {
-    connect: jest.fn(),
-    del: jest.fn(),
-    disconnect: jest.fn(),
-    exists: jest.fn(),
-    expire: jest.fn(),
-    get: jest.fn(),
-    quit: jest.fn(),
-    set: jest.fn(),
-    ttl: jest.fn(),
   };
 }
 
