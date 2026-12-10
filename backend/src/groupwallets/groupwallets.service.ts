@@ -1,6 +1,13 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { appendAuditEntry } from '../auditlogs/audit-chain';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
+import { effectiveApprovalsRequired } from './group-approvals';
 import { CreateGroupwalletDto } from './dto/create-groupwallet.dto';
 import { UpdateGroupwalletDto } from './dto/update-groupwallet.dto';
 
@@ -29,12 +36,13 @@ export class GroupwalletsService {
     }
   }
 
-  findAll(requester: AuthenticatedUser) {
-    return this.prisma.groupWallet.findMany({
+  async findAll(requester: AuthenticatedUser) {
+    const wallets = await this.prisma.groupWallet.findMany({
       where: requester.role === 'admin' ? undefined : { members: { some: { userId: requester.id } } },
       include: { members: true },
       orderBy: { id: 'asc' },
     });
+    return wallets.map((wallet) => this.withEffectiveApprovals(wallet));
   }
 
   async findOne(id: number, requester: AuthenticatedUser) {
@@ -62,7 +70,7 @@ export class GroupwalletsService {
     if (requester.role !== 'admin' && !item.members.some((member) => member.userId === requester.id)) {
       throw new ForbiddenException('You must be a wallet member to access this wallet');
     }
-    return item;
+    return this.withEffectiveApprovals(item);
   }
 
   async findPublicMemberProfile(
@@ -113,19 +121,51 @@ export class GroupwalletsService {
     if (requester.role === 'admin') {
       throw new ForbiddenException('Administrators cannot update group wallets');
     }
-    const wallet = await this.findOne(id, requester);
-    if (wallet.ownerId !== requester.id) {
-      throw new ForbiddenException('Only the wallet owner can update wallet settings');
-    }
     try {
-      return await this.prisma.groupWallet.update({
-        where: { id },
-        data: {
+      const updatedWallet = await this.prisma.$transaction(async (tx) => {
+        const wallet = await tx.groupWallet.findUnique({
+          where: { id },
+          include: { members: true },
+        });
+        if (!wallet) throw new NotFoundException('Group wallet not found');
+        if (wallet.ownerId !== requester.id) {
+          throw new ForbiddenException(
+            'Only the wallet owner can update wallet settings',
+          );
+        }
+
+        const data = {
           ...(input.name !== undefined && { name: input.name.trim() }),
-          ...(input.inviteCode !== undefined && { inviteCode: input.inviteCode.trim() }),
-          ...(input.approvalsRequired !== undefined && { approvalsRequired: input.approvalsRequired }),
-        },
+          ...(input.inviteCode !== undefined && {
+            inviteCode: input.inviteCode.trim(),
+          }),
+          ...(input.approvalsRequired !== undefined && {
+            approvalsRequired: input.approvalsRequired,
+          }),
+        };
+        await tx.groupWallet.update({ where: { id }, data });
+        await appendAuditEntry(tx, {
+          userId: requester.id,
+          action: 'UPDATE_GROUP_WALLET',
+          entityType: 'GroupWallet',
+          entityId: id,
+          details: {
+            ...(input.name !== undefined && { name: input.name.trim() }),
+            ...(input.inviteCode !== undefined && {
+              inviteCode: input.inviteCode.trim(),
+            }),
+            ...(input.approvalsRequired !== undefined && {
+              approvalsRequired: input.approvalsRequired,
+            }),
+          },
+        });
+        return tx.groupWallet.findUnique({
+          where: { id },
+          include: { members: true },
+        });
       });
+      if (!updatedWallet) throw new NotFoundException('Group wallet not found');
+      return this.findOne(id, requester);
     } catch (error) {
       if (this.isCode(error, 'P2025')) throw new NotFoundException('Group wallet not found');
       throw error;
@@ -150,5 +190,18 @@ export class GroupwalletsService {
 
   private isCode(error: unknown, code: string) {
     return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+  }
+
+  private withEffectiveApprovals<
+    T extends { approvalsRequired: number; members: unknown[] },
+  >(wallet: T) {
+    return {
+      ...wallet,
+      configuredApprovalsRequired: wallet.approvalsRequired,
+      approvalsRequired: effectiveApprovalsRequired(
+        wallet.approvalsRequired,
+        wallet.members.length,
+      ),
+    };
   }
 }

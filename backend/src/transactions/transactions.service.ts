@@ -86,10 +86,7 @@ export class TransactionsService {
                     members: { some: { userId: requester.id } },
                   },
                 },
-                {
-                  groupId: null,
-                  account: { userId: requester.id },
-                },
+                { account: { userId: requester.id } },
                 {
                   groupId: null,
                   vault: { userId: requester.id },
@@ -140,7 +137,7 @@ export class TransactionsService {
         item.accountId !== null || item.vaultId !== null;
       const isAuthorized =
         item.groupId !== null
-          ? groupMember
+          ? groupMember || accountOwner
           : hasPersonalContext && (accountOwner || vaultOwner);
       if (!isAuthorized) {
         throw new ForbiddenException('You can only view your own transactions');
@@ -201,6 +198,8 @@ export class TransactionsService {
       contribution_payment: 'CONTRIBUTION',
       group_cash_out: 'GROUP_WITHDRAWAL',
       group_withdrawal_credit: 'GROUP_WITHDRAWAL',
+      group_withdrawal: 'GROUP_WITHDRAWAL',
+      withdrawal: 'GROUP_WITHDRAWAL',
     };
     return types[type] ?? type.toUpperCase();
   }

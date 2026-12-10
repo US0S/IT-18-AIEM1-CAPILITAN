@@ -45,6 +45,14 @@ export class WithdrawalrequestsController {
     return this.withdrawalrequestsService.findOne(+id, request.user);
   }
 
+  @Post(':id/reconcile')
+  reconcile(
+    @Param('id') id: string,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    return this.withdrawalrequestsService.reconcile(+id, request.user);
+  }
+
   @Patch(':id')
   update(@Param('id') id: string, @Body() updateWithdrawalrequestDto: UpdateWithdrawalrequestDto, @Req() request: Request & { user: AuthenticatedUser }) {
     return this.withdrawalrequestsService.update(+id, updateWithdrawalrequestDto, request.user);

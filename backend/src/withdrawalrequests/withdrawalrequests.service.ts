@@ -8,8 +8,10 @@ import {
 } from '@nestjs/common';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
+import { effectiveApprovalsRequired } from '../groupwallets/group-approvals';
 import { CreateWithdrawalrequestDto } from './dto/create-withdrawalrequest.dto';
 import { UpdateWithdrawalrequestDto } from './dto/update-withdrawalrequest.dto';
+import { reconcileGroupWithdrawal } from './withdrawal-settlement';
 
 @Injectable()
 export class WithdrawalrequestsService {
@@ -30,6 +32,9 @@ export class WithdrawalrequestsService {
         where: { id: input.groupId },
       });
       if (!wallet) throw new NotFoundException('Group wallet not found');
+      if (wallet.status.toLowerCase() !== 'active') {
+        throw new ConflictException('This group wallet is closed');
+      }
       const membership = await tx.groupMember.findUnique({
         where: {
           groupId_userId: { groupId: input.groupId, userId: requester.id },
@@ -71,18 +76,38 @@ export class WithdrawalrequestsService {
         );
       }
 
-      return tx.withdrawalRequest.create({
+      const activeMemberCount = await tx.groupMember.count({
+        where: { groupId: input.groupId },
+      });
+      const requiredApprovals = effectiveApprovalsRequired(
+        wallet.approvalsRequired,
+        activeMemberCount,
+      );
+      const withdrawalRequest = await tx.withdrawalRequest.create({
         data: {
           groupId: input.groupId,
           requestedBy: requester.id,
           amount: input.amount,
           purpose: input.purpose.trim(),
-          approvalsRequiredSnapshot: wallet.approvalsRequired,
+          approvalsRequiredSnapshot: requiredApprovals,
+          status: 'pending',
         },
         include: { approvals: true },
       });
+      let status = withdrawalRequest.status;
+      if (requiredApprovals === 0) {
+        status = await reconcileGroupWithdrawal(
+          tx,
+          withdrawalRequest.id,
+          requester.id,
+        );
+      }
+      return { ...withdrawalRequest, status };
     });
-    return this.redactPayoutDetails(request);
+    return this.redactPayoutDetails({
+      ...request,
+      effectiveApprovalCount: 0,
+    });
   }
 
   async findAll(requester: AuthenticatedUser, groupId?: number) {
@@ -96,23 +121,61 @@ export class WithdrawalrequestsService {
     ) {
       throw new ForbiddenException('You must be a wallet member to view requests');
     }
-    const requests = await this.prisma.withdrawalRequest.findMany({
+    const query = {
       where:
         groupId !== undefined
           ? { groupId }
           : requester.role === 'admin'
             ? undefined
             : { group: { members: { some: { userId: requester.id } } } },
-      include: { approvals: true },
+      include: {
+        approvals: true,
+        group: {
+          select: {
+            approvalsRequired: true,
+            members: { select: { userId: true } },
+          },
+        },
+      },
       orderBy: { createdAt: 'desc' },
-    });
-    return requests.map((request) => this.redactPayoutDetails(request));
+    } as const;
+    const requests = await this.prisma.withdrawalRequest.findMany(query);
+    let reconciled = false;
+    for (const request of requests) {
+      if (request.status !== 'pending') continue;
+      const status = await this.prisma.$transaction((tx) =>
+        reconcileGroupWithdrawal(tx, request.id, requester.id),
+      );
+      reconciled ||= status !== 'pending';
+    }
+    const currentRequests = reconciled
+      ? await this.prisma.withdrawalRequest.findMany(query)
+      : requests;
+    return currentRequests.map((request) =>
+      this.redactPayoutDetails(this.withEffectiveApprovals(request)),
+    );
+  }
+
+  async reconcile(id: number, requester: AuthenticatedUser) {
+    await this.findOne(id, requester);
+    await this.prisma.$transaction((tx) =>
+      reconcileGroupWithdrawal(tx, id, requester.id),
+    );
+    return this.findOne(id, requester);
   }
 
   async findOne(id: number, requester: AuthenticatedUser) {
     const item = await this.prisma.withdrawalRequest.findUnique({
       where: { id },
-      include: { approvals: true },
+      include: {
+        approvals: true,
+        group: {
+          select: {
+            approvalsRequired: true,
+            members: { select: { userId: true } },
+          },
+        },
+      },
     });
     if (!item) throw new NotFoundException('Withdrawal request not found');
     if (requester.role !== 'admin') {
@@ -126,7 +189,7 @@ export class WithdrawalrequestsService {
           'You must be a wallet member to view this request',
         );
     }
-    return this.redactPayoutDetails(item);
+    return this.redactPayoutDetails(this.withEffectiveApprovals(item));
   }
 
   async update(
@@ -160,7 +223,11 @@ export class WithdrawalrequestsService {
           ...(input.status !== undefined && { status: input.status }),
         },
       });
-      return this.redactPayoutDetails(updated);
+      return this.redactPayoutDetails({
+        ...updated,
+        approvalsRequiredSnapshot: request.approvalsRequiredSnapshot,
+        effectiveApprovalCount: request.effectiveApprovalCount,
+      });
     } catch (error) {
       if (this.isCode(error, 'P2025'))
         throw new NotFoundException('Withdrawal request not found');
@@ -184,7 +251,11 @@ export class WithdrawalrequestsService {
       const deleted = await this.prisma.withdrawalRequest.delete({
         where: { id },
       });
-      return this.redactPayoutDetails(deleted);
+      return this.redactPayoutDetails({
+        ...deleted,
+        approvalsRequiredSnapshot: request.approvalsRequiredSnapshot,
+        effectiveApprovalCount: request.effectiveApprovalCount,
+      });
     } catch (error) {
       if (this.isCode(error, 'P2025'))
         throw new NotFoundException('Withdrawal request not found');
@@ -205,6 +276,36 @@ export class WithdrawalrequestsService {
     const today = new Date();
     today.setUTCHours(0, 0, 0, 0);
     return today;
+  }
+
+  private withEffectiveApprovals<
+    T extends {
+      approvalsRequiredSnapshot: number;
+      requestedBy: number;
+      approvals: Array<{ approverId: number; decision: string }>;
+      group: {
+        approvalsRequired?: number;
+        members: Array<{ userId: number }>;
+      };
+    },
+  >(request: T) {
+    const { group, ...safeRequest } = request;
+    const activeMemberIds = new Set(
+      group.members.map((member) => member.userId),
+    );
+    return {
+      ...safeRequest,
+      approvalsRequiredSnapshot: effectiveApprovalsRequired(
+        request.group.approvalsRequired ?? request.approvalsRequiredSnapshot,
+        group.members.length,
+      ),
+      effectiveApprovalCount: request.approvals.filter(
+        (approval) =>
+          approval.decision === 'approved' &&
+          approval.approverId !== request.requestedBy &&
+          activeMemberIds.has(approval.approverId),
+      ).length,
+    };
   }
 
   private redactPayoutDetails<

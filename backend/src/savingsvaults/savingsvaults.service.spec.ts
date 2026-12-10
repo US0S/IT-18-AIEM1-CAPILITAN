@@ -82,6 +82,7 @@ describe('SavingsvaultsService', () => {
   });
 
   it('creates new vaults with the standard four-decimal annual rate', async () => {
+    prisma.savingsVault.count.mockResolvedValue(0);
     prisma.savingsVault.create.mockResolvedValue({ id: 12 });
 
     await service.create(
@@ -97,6 +98,26 @@ describe('SavingsvaultsService', () => {
         }),
       }),
     );
+    expect(prisma.savingsVault.count).toHaveBeenCalledWith({
+      where: { userId: 7, status: 'active' },
+    });
+    expect(prisma.$queryRaw).toHaveBeenCalled();
+  });
+
+  it('blocks creation when the user already has three active vaults', async () => {
+    prisma.savingsVault.count.mockResolvedValue(3);
+
+    await expect(
+      service.create(
+        { name: 'Fourth vault' },
+        { id: 7, email: 'member@example.com', role: 'member' },
+      ),
+    ).rejects.toThrow(
+      new BadRequestException(
+        'You have reached the maximum limit of 3 active savings vaults. Close an existing zero-balance vault before creating a new one.',
+      ),
+    );
+    expect(prisma.savingsVault.create).not.toHaveBeenCalled();
   });
 
   it('credits one year of interest once and records a completed ledger entry', async () => {

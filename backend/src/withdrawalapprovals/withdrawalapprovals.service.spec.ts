@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PaymentStatus, Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -68,9 +68,13 @@ describe('WithdrawalapprovalsService', () => {
       requestedBy: 7,
       amount: new Prisma.Decimal(50),
       status: 'pending',
-      approvalsRequiredSnapshot: 1,
-      group: { members: [{ userId: 8, role: 'owner' }] },
-      approvals: [],
+      approvalsRequiredSnapshot: 3,
+      group: {
+        members: [
+          { userId: 7, role: 'owner' },
+          { userId: 8, role: 'member' },
+        ],
+      },
     };
     prisma.withdrawalRequest.findUnique.mockResolvedValue(request);
     prisma.withdrawalRequest.findUniqueOrThrow.mockResolvedValue(request);
@@ -80,20 +84,27 @@ describe('WithdrawalapprovalsService', () => {
       approverId: 8,
       decision: 'approved',
     });
+    prisma.groupMember.count.mockResolvedValue(2);
+    prisma.withdrawalApproval.count
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(0);
     prisma.account.findFirst.mockResolvedValue({
       id: 5,
       userId: 7,
       status: 'active',
     });
-    prisma.groupWallet.findUnique.mockResolvedValue({
-      id: 9,
-      balance: new Prisma.Decimal(100),
-    });
+    prisma.groupWallet.findUnique
+      .mockResolvedValueOnce({ approvalsRequired: 3 })
+      .mockResolvedValueOnce({
+        id: 9,
+        balance: new Prisma.Decimal(100),
+      });
     prisma.transaction.create.mockResolvedValue({
       id: 12,
       amount: new Prisma.Decimal(50),
-      referenceNo: 'GWC-test',
     });
+    prisma.auditLog.findFirst.mockResolvedValue(null);
+    prisma.auditLog.create.mockResolvedValue({ id: 13 });
 
     await service.create(
       { requestId: 4, approverId: 8, decision: 'approved' },
@@ -114,8 +125,107 @@ describe('WithdrawalapprovalsService', () => {
         accountId: 5,
         paymentStatus: PaymentStatus.COMPLETED,
         status: 'success',
+        referenceNo: expect.stringMatching(/^GW-/),
+        idempotencyKey: 'group-withdrawal-4',
       }),
     });
+    expect(prisma.withdrawalRequest.update).toHaveBeenCalledWith({
+      where: { id: 4 },
+      data: { status: 'approved' },
+    });
+    expect(prisma.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'APPROVE_AND_SETTLE_WITHDRAWAL',
+          entityId: 4,
+        }),
+      }),
+    );
+  });
+
+  it('rejects a request when remaining eligible members cannot reach quorum', async () => {
+    const request = {
+      id: 4,
+      groupId: 9,
+      requestedBy: 7,
+      amount: new Prisma.Decimal(50),
+      status: 'pending',
+      group: {
+        members: [{ userId: 7 }, { userId: 8 }],
+      },
+    };
+    prisma.withdrawalRequest.findUnique.mockResolvedValue(request);
+    prisma.withdrawalRequest.findUniqueOrThrow.mockResolvedValue(request);
+    prisma.withdrawalApproval.create.mockResolvedValue({
+      id: 3,
+      requestId: 4,
+      approverId: 8,
+      decision: 'rejected',
+    });
+    prisma.groupWallet.findUnique.mockResolvedValue({
+      approvalsRequired: 3,
+    });
+    prisma.groupMember.count.mockResolvedValue(2);
+    prisma.withdrawalApproval.count
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(1);
+
+    await service.create(
+      { requestId: 4, approverId: 8, decision: 'rejected' },
+      { id: 8, email: 'member@example.com', role: 'member' },
+    );
+
+    expect(prisma.withdrawalRequest.update).toHaveBeenCalledWith({
+      where: { id: 4 },
+      data: { status: 'rejected' },
+    });
+    expect(prisma.transaction.create).not.toHaveBeenCalled();
+  });
+
+  it('does not alter balances when the group wallet cannot cover the payout', async () => {
+    const request = {
+      id: 4,
+      groupId: 9,
+      requestedBy: 7,
+      amount: new Prisma.Decimal(50),
+      status: 'pending',
+      group: {
+        members: [{ userId: 7 }, { userId: 8 }],
+      },
+    };
+    prisma.withdrawalRequest.findUnique.mockResolvedValue(request);
+    prisma.withdrawalRequest.findUniqueOrThrow.mockResolvedValue(request);
+    prisma.withdrawalApproval.create.mockResolvedValue({
+      id: 3,
+      requestId: 4,
+      approverId: 8,
+      decision: 'approved',
+    });
+    prisma.groupMember.count.mockResolvedValue(2);
+    prisma.withdrawalApproval.count
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(0);
+    prisma.groupWallet.findUnique
+      .mockResolvedValueOnce({ approvalsRequired: 3 })
+      .mockResolvedValueOnce({
+        id: 9,
+        balance: new Prisma.Decimal(40),
+      });
+    prisma.account.findFirst.mockResolvedValue({
+      id: 5,
+      userId: 7,
+      status: 'active',
+    });
+
+    await expect(
+      service.create(
+        { requestId: 4, approverId: 8, decision: 'approved' },
+        { id: 8, email: 'member@example.com', role: 'member' },
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.account.update).not.toHaveBeenCalled();
+    expect(prisma.groupWallet.update).not.toHaveBeenCalled();
+    expect(prisma.transaction.create).not.toHaveBeenCalled();
   });
 
   it('does not allow approval history to be modified or removed', () => {
