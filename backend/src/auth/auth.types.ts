@@ -10,4 +10,5 @@ export interface AccessTokenPayload {
   role: string;
   iat: number;
   exp: number;
+  jti: string;
 }

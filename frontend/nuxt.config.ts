@@ -1,0 +1,42 @@
+export default defineNuxtConfig({
+  compatibilityDate: '2025-01-01',
+  srcDir: './',
+  devtools: { enabled: true },
+  modules: ['@pinia/nuxt'],
+  css: ['~/assets/css/main.css'],
+  postcss: {
+    plugins: {
+      tailwindcss: {},
+      autoprefixer: {},
+    },
+  },
+  devServer: { port: 3001 },
+  app: {
+    head: {
+      htmlAttrs: { lang: 'en' },
+      title: 'NexusBank – Group Banking for Student Groups',
+      meta: [
+        { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+        {
+          name: 'description',
+          content: 'NexusBank is a demo group wallet system for student organizations. Demo accounts only, no real money.',
+        },
+      ],
+      link: [
+        { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
+        { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' },
+        {
+          rel: 'stylesheet',
+          href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap',
+        },
+      ],
+    },
+  },
+  runtimeConfig: {
+    public: {
+      apiBase: 'http://localhost:3000/api',
+      appEnv: 'development',
+    },
+  },
+  typescript: { strict: true, typeCheck: true },
+});

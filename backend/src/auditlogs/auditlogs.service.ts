@@ -1,4 +1,10 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { AuthenticatedUser } from '../auth/auth.types';
+import { appendAuditEntry, auditEntryHash } from './audit-chain';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateAuditlogDto } from './dto/create-auditlog.dto';
 import { UpdateAuditlogDto } from './dto/update-auditlog.dto';
@@ -7,8 +13,16 @@ import { UpdateAuditlogDto } from './dto/update-auditlog.dto';
 export class AuditlogsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  create(input: CreateAuditlogDto) {
-    return this.prisma.auditLog.create({ data: input });
+  create(input: CreateAuditlogDto, requester: AuthenticatedUser) {
+    return this.prisma.$transaction((tx) =>
+      appendAuditEntry(tx, {
+        userId: requester.id,
+        action: input.action,
+        entityType: input.entityType,
+        entityId: input.entityId,
+        details: {},
+      }),
+    );
   }
 
   findAll() {
@@ -21,25 +35,38 @@ export class AuditlogsService {
     return item;
   }
 
-  async update(id: number, input: UpdateAuditlogDto) {
-    try {
-      return await this.prisma.auditLog.update({ where: { id }, data: input });
-    } catch (error) {
-      if (this.isCode(error, 'P2025')) throw new NotFoundException('Audit log not found');
-      throw error;
+  async verify() {
+    const entries = await this.prisma.auditLog.findMany({
+      orderBy: { id: 'asc' },
+    });
+    let previousHash: string | null = null;
+    for (const entry of entries) {
+      if (entry.previousHash !== previousHash || !entry.hash) {
+        return { valid: false, checked: entries.length, brokenAtId: entry.id };
+      }
+      const expectedHash = auditEntryHash(
+        {
+          userId: entry.userId,
+          action: entry.action,
+          entityType: entry.entityType,
+          entityId: entry.entityId,
+          details: (entry.details ?? {}) as Record<string, never>,
+        },
+        previousHash,
+      );
+      if (entry.hash !== expectedHash) {
+        return { valid: false, checked: entries.length, brokenAtId: entry.id };
+      }
+      previousHash = entry.hash;
     }
+    return { valid: true, checked: entries.length, brokenAtId: null };
   }
 
-  async remove(id: number) {
-    try {
-      return await this.prisma.auditLog.delete({ where: { id } });
-    } catch (error) {
-      if (this.isCode(error, 'P2025')) throw new NotFoundException('Audit log not found');
-      throw error;
-    }
+  update(_id: number, _input: UpdateAuditlogDto) {
+    throw new ConflictException('Audit log entries are immutable');
   }
 
-  private isCode(error: unknown, code: string) {
-    return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+  remove(_id: number) {
+    throw new ConflictException('Audit log entries are immutable');
   }
 }

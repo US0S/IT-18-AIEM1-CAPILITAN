@@ -2,8 +2,10 @@ import { Controller, Get, Post, Body, Patch, Param, Delete } from '@nestjs/commo
 import { GroupmembersService } from './groupmembers.service';
 import { CreateGroupmemberDto } from './dto/create-groupmember.dto';
 import { UpdateGroupmemberDto } from './dto/update-groupmember.dto';
+import { Roles } from '../auth/roles.decorator';
 
 @Controller('groupmembers')
+@Roles('member')
 export class GroupmembersController {
   constructor(private readonly groupmembersService: GroupmembersService) {}
 

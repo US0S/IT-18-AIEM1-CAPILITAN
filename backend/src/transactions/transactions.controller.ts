@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  ParseIntPipe,
   Patch,
   Post,
   Req,
@@ -34,10 +35,10 @@ export class TransactionsController {
 
   @Get(':id')
   findOne(
-    @Param('id') id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Req() request: Request & { user: AuthenticatedUser },
   ) {
-    return this.transactionsService.findOne(+id, request.user);
+    return this.transactionsService.findOneDetail(id, request.user);
   }
 
   @Roles('admin')

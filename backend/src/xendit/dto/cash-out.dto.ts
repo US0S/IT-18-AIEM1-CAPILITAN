@@ -3,6 +3,7 @@ import {
   IsIn,
   IsNotEmpty,
   IsNumber,
+  IsOptional,
   IsString,
   MaxLength,
   Matches,
@@ -20,13 +21,15 @@ export class CashOutDto {
   @IsIn(['PH_GCASH', 'PH_PAYMAYA', 'PH_BDO', 'PH_BPI'])
   channelCode!: string;
 
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @MaxLength(100)
   @Matches(/\S/)
-  accountHolderName!: string;
+  accountHolderName?: string;
 
+  @IsOptional()
   @IsString()
   @Matches(/^[A-Za-z0-9+@._-]{5,100}$/)
-  accountNumber!: string;
+  accountNumber?: string;
 }

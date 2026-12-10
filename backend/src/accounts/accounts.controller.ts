@@ -1,13 +1,66 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, Req } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Patch,
+  Param,
+  Delete,
+  Headers,
+  ParseIntPipe,
+  Req,
+} from '@nestjs/common';
 import { Request } from 'express';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { CashInDto } from '../xendit/dto/cash-in.dto';
+import { XenditService } from '../xendit/xendit.service';
 import { AccountsService } from './accounts.service';
 import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 
 @Controller('accounts')
 export class AccountsController {
-  constructor(private readonly accountsService: AccountsService) {}
+  constructor(
+    private readonly accountsService: AccountsService,
+    private readonly xenditService: XenditService,
+  ) {}
+
+  @Post('me/cash-in')
+  cashInForMe(
+    @Body() input: CashInDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    return this.xenditService.cashIn(
+      null,
+      input,
+      idempotencyKey,
+      request.user,
+    );
+  }
+
+  @Post('me/cash-in/:referenceNo/sync')
+  syncCashIn(
+    @Param('referenceNo') referenceNo: string,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    return this.xenditService.syncCashIn(referenceNo, request.user);
+  }
+
+  @Post(':id/cash-in')
+  cashIn(
+    @Param('id', ParseIntPipe) accountId: number,
+    @Body() input: CashInDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    return this.xenditService.cashIn(
+      accountId,
+      input,
+      idempotencyKey,
+      request.user,
+    );
+  }
 
   @Post()
   create(@Body() createAccountDto: CreateAccountDto, @Req() request: Request & { user: AuthenticatedUser }) {

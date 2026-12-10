@@ -1,4 +1,15 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, Req } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Patch,
+  Param,
+  Delete,
+  Query,
+  Req,
+  BadRequestException,
+} from '@nestjs/common';
 import { Request } from 'express';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { WithdrawalrequestsService } from './withdrawalrequests.service';
@@ -15,8 +26,18 @@ export class WithdrawalrequestsController {
   }
 
   @Get()
-  findAll(@Req() request: Request & { user: AuthenticatedUser }) {
-    return this.withdrawalrequestsService.findAll(request.user);
+  findAll(
+    @Query('groupId') groupId: string | undefined,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    let parsedGroupId: number | undefined;
+    if (groupId !== undefined) {
+      parsedGroupId = Number(groupId);
+      if (!Number.isInteger(parsedGroupId) || parsedGroupId < 1) {
+        throw new BadRequestException('groupId must be a positive integer');
+      }
+    }
+    return this.withdrawalrequestsService.findAll(request.user, parsedGroupId);
   }
 
   @Get(':id')

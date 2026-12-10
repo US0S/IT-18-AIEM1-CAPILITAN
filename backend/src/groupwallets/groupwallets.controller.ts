@@ -1,4 +1,14 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, Req } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Patch,
+  Param,
+  Delete,
+  Req,
+  ParseIntPipe,
+} from '@nestjs/common';
 import { Request } from 'express';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { GroupwalletsService } from './groupwallets.service';
@@ -22,6 +32,19 @@ export class GroupwalletsController {
   @Get(':id')
   findOne(@Param('id') id: string, @Req() request: Request & { user: AuthenticatedUser }) {
     return this.groupwalletsService.findOne(+id, request.user);
+  }
+
+  @Get(':groupId/members/:userId/public-profile')
+  findPublicMemberProfile(
+    @Param('groupId', ParseIntPipe) groupId: number,
+    @Param('userId', ParseIntPipe) userId: number,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    return this.groupwalletsService.findPublicMemberProfile(
+      groupId,
+      userId,
+      request.user,
+    );
   }
 
   @Patch(':id')

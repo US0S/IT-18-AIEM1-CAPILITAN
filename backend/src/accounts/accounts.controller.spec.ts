@@ -1,8 +1,12 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
-import { createMockPrismaService } from '../common/testing/test-mocks';
+import {
+  createMockPrismaService,
+  createMockXenditService,
+} from '../common/testing/test-mocks';
 import { AccountsController } from './accounts.controller';
 import { AccountsService } from './accounts.service';
+import { XenditService } from '../xendit/xendit.service';
 
 describe('AccountsController', () => {
   let controller: AccountsController;
@@ -14,6 +18,7 @@ describe('AccountsController', () => {
       providers: [
         AccountsService,
         { provide: PrismaService, useValue: prisma },
+        { provide: XenditService, useValue: createMockXenditService() },
       ],
     }).compile();
 

@@ -14,6 +14,8 @@ import { ContributionduesModule } from './contributiondues/contributiondues.modu
 import { TransactionsModule } from './transactions/transactions.module';
 import { AuditlogsModule } from './auditlogs/auditlogs.module';
 import { XenditModule } from './xendit/xendit.module';
+import { SavingsvaultsModule } from './savingsvaults/savingsvaults.module';
+import { ReceiptsModule } from './receipts/receipts.module';
 
 function validateEnvironment(config: Record<string, unknown>) {
   const getValue = (name: string) => {
@@ -43,7 +45,11 @@ function validateEnvironment(config: Record<string, unknown>) {
     getValue('JWT_EXPIRES_IN') ??
     getValue('AUTH_ACCESS_TOKEN_TTL_SECONDS') ??
     '900';
-  if (!/^\d+$/.test(tokenTtl) || Number(tokenTtl) < 1 || Number(tokenTtl) > 86400) {
+  if (
+    !/^\d+$/.test(tokenTtl) ||
+    Number(tokenTtl) < 1 ||
+    Number(tokenTtl) > 86400
+  ) {
     throw new Error('JWT_EXPIRES_IN must be between 1 and 86400 seconds');
   }
 
@@ -61,20 +67,10 @@ function validateEnvironment(config: Record<string, unknown>) {
     const value = getValue(name);
     if (!value) continue;
     try {
-      if (!['http:', 'https:'].includes(new URL(value).protocol)) throw new Error();
+      if (!['http:', 'https:'].includes(new URL(value).protocol))
+        throw new Error();
     } catch {
       throw new Error(`${name} must be a valid HTTP(S) URL`);
-    }
-  }
-
-  const redisUrl = getValue('REDIS_URL');
-  if (redisUrl) {
-    try {
-      if (!['redis:', 'rediss:'].includes(new URL(redisUrl).protocol)) {
-        throw new Error();
-      }
-    } catch {
-      throw new Error('REDIS_URL must be a valid Redis URL');
     }
   }
 
@@ -118,6 +114,8 @@ function validateEnvironment(config: Record<string, unknown>) {
     TransactionsModule,
     AuditlogsModule,
     XenditModule,
+    SavingsvaultsModule,
+    ReceiptsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -9,6 +9,9 @@ export class GroupwalletsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async create(input: CreateGroupwalletDto, requester: AuthenticatedUser) {
+    if (requester.role === 'admin') {
+      throw new ForbiddenException('Administrators cannot create group wallets');
+    }
     const ownerId = requester.id;
     try {
       return await this.prisma.groupWallet.create({
@@ -35,7 +38,26 @@ export class GroupwalletsService {
   }
 
   async findOne(id: number, requester: AuthenticatedUser) {
-    const item = await this.prisma.groupWallet.findUnique({ where: { id }, include: { members: true } });
+    const item = await this.prisma.groupWallet.findUnique({
+      where: { id },
+      include: {
+        members: {
+          include: {
+            user: {
+              select: {
+                firstName: true,
+                lastName: true,
+                fullName: true,
+                nickname: true,
+                program: true,
+                yearLevel: true,
+                bio: true,
+              },
+            },
+          },
+        },
+      },
+    });
     if (!item) throw new NotFoundException('Group wallet not found');
     if (requester.role !== 'admin' && !item.members.some((member) => member.userId === requester.id)) {
       throw new ForbiddenException('You must be a wallet member to access this wallet');
@@ -43,9 +65,56 @@ export class GroupwalletsService {
     return item;
   }
 
+  async findPublicMemberProfile(
+    groupId: number,
+    userId: number,
+    requester: AuthenticatedUser,
+  ) {
+    const requesterMembership = await this.prisma.groupMember.findUnique({
+      where: { groupId_userId: { groupId, userId: requester.id } },
+      select: { id: true },
+    });
+    if (!requesterMembership) {
+      throw new ForbiddenException('You must be a wallet member to view profiles');
+    }
+    const targetMembership = await this.prisma.groupMember.findUnique({
+      where: { groupId_userId: { groupId, userId } },
+      select: { role: true },
+    });
+    if (!targetMembership) {
+      throw new NotFoundException('Group member not found');
+    }
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        firstName: true,
+        lastName: true,
+        fullName: true,
+        nickname: true,
+        program: true,
+        yearLevel: true,
+        bio: true,
+      },
+    });
+    if (!user) throw new NotFoundException('User not found');
+    return {
+      nickname: user.nickname,
+      fullName:
+        [user.firstName, user.lastName].filter(Boolean).join(' ') ||
+        user.fullName,
+      program: user.program,
+      yearLevel: user.yearLevel,
+      bio: user.bio,
+      groupRole: targetMembership.role,
+    };
+  }
+
   async update(id: number, input: UpdateGroupwalletDto, requester: AuthenticatedUser) {
+    if (requester.role === 'admin') {
+      throw new ForbiddenException('Administrators cannot update group wallets');
+    }
     const wallet = await this.findOne(id, requester);
-    if (requester.role !== 'admin' && wallet.ownerId !== requester.id) {
+    if (wallet.ownerId !== requester.id) {
       throw new ForbiddenException('Only the wallet owner can update wallet settings');
     }
     try {
@@ -64,8 +133,11 @@ export class GroupwalletsService {
   }
 
   async remove(id: number, requester: AuthenticatedUser) {
+    if (requester.role === 'admin') {
+      throw new ForbiddenException('Administrators cannot close group wallets');
+    }
     const wallet = await this.findOne(id, requester);
-    if (requester.role !== 'admin' && wallet.ownerId !== requester.id) {
+    if (wallet.ownerId !== requester.id) {
       throw new ForbiddenException('Only the wallet owner can deactivate the wallet');
     }
     try {

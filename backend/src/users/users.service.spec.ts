@@ -31,6 +31,9 @@ describe('UsersService', () => {
       select: {
         id: true,
         fullName: true,
+        firstName: true,
+        lastName: true,
+        nickname: true,
         email: true,
         role: true,
         isActive: true,

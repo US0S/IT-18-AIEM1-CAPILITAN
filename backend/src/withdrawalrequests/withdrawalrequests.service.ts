@@ -1,5 +1,8 @@
 import {
+  ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -16,36 +19,90 @@ export class WithdrawalrequestsService {
     input: CreateWithdrawalrequestDto,
     requester: AuthenticatedUser,
   ) {
-    const membership = await this.prisma.groupMember.findUnique({
-      where: {
-        groupId_userId: { groupId: input.groupId, userId: requester.id },
-      },
-    });
-    if (!membership)
+    if (requester.role === 'admin') {
       throw new ForbiddenException(
-        'You must be a wallet member to request a withdrawal',
+        'Administrators cannot create group withdrawal requests',
       );
-    const request = await this.prisma.withdrawalRequest.create({
-      data: {
-        groupId: input.groupId,
-        requestedBy: requester.id,
-        amount: input.amount,
-        purpose: input.purpose.trim(),
-        payoutChannel: input.payoutChannel,
-        payoutAccountHolderName: input.accountHolderName.trim(),
-        payoutAccountNumber: input.accountNumber,
-      },
-      include: { approvals: true },
+    }
+    const request = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "group_wallets" WHERE "id" = ${input.groupId} FOR UPDATE`;
+      const wallet = await tx.groupWallet.findUnique({
+        where: { id: input.groupId },
+      });
+      if (!wallet) throw new NotFoundException('Group wallet not found');
+      const membership = await tx.groupMember.findUnique({
+        where: {
+          groupId_userId: { groupId: input.groupId, userId: requester.id },
+        },
+      });
+      if (!membership) {
+        throw new ForbiddenException(
+          'You must be a wallet member to request a withdrawal',
+        );
+      }
+
+      const overdue = await tx.contributionDue.findFirst({
+        where: {
+          groupId: input.groupId,
+          dueDate: { lt: this.startOfToday() },
+          payments: { none: { userId: requester.id } },
+        },
+        select: { id: true },
+      });
+      if (overdue) {
+        throw new ForbiddenException(
+          'Overdue contribution dues must be paid before requesting a withdrawal',
+        );
+      }
+
+      const cooldownStart = new Date(Date.now() - 6 * 60 * 60 * 1000);
+      const recentRequest = await tx.withdrawalRequest.findFirst({
+        where: {
+          groupId: input.groupId,
+          createdAt: { gte: cooldownStart },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true },
+      });
+      if (recentRequest) {
+        throw new HttpException(
+          'A withdrawal request was created within the last 6 hours',
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+
+      return tx.withdrawalRequest.create({
+        data: {
+          groupId: input.groupId,
+          requestedBy: requester.id,
+          amount: input.amount,
+          purpose: input.purpose.trim(),
+          approvalsRequiredSnapshot: wallet.approvalsRequired,
+        },
+        include: { approvals: true },
+      });
     });
     return this.redactPayoutDetails(request);
   }
 
-  async findAll(requester: AuthenticatedUser) {
+  async findAll(requester: AuthenticatedUser, groupId?: number) {
+    if (
+      groupId !== undefined &&
+      requester.role !== 'admin' &&
+      !(await this.prisma.groupMember.findUnique({
+        where: { groupId_userId: { groupId, userId: requester.id } },
+        select: { id: true },
+      }))
+    ) {
+      throw new ForbiddenException('You must be a wallet member to view requests');
+    }
     const requests = await this.prisma.withdrawalRequest.findMany({
       where:
-        requester.role === 'admin'
-          ? undefined
-          : { group: { members: { some: { userId: requester.id } } } },
+        groupId !== undefined
+          ? { groupId }
+          : requester.role === 'admin'
+            ? undefined
+            : { group: { members: { some: { userId: requester.id } } } },
       include: { approvals: true },
       orderBy: { createdAt: 'desc' },
     });
@@ -78,12 +135,18 @@ export class WithdrawalrequestsService {
     requester: AuthenticatedUser,
   ) {
     const request = await this.findOne(id, requester);
-    if (input.status !== undefined && requester.role !== 'admin') {
-      throw new ForbiddenException(
-        'Only an administrator can change the request status',
+    if (requester.role === 'admin') {
+      throw new ForbiddenException('Administrators cannot modify withdrawals');
+    }
+    if (request.status !== 'pending') {
+      throw new ConflictException('Only pending withdrawals can be edited');
+    }
+    if (input.status === 'approved') {
+      throw new ConflictException(
+        'Withdrawals can only be approved by meeting the required quorum',
       );
     }
-    if (request.requestedBy !== requester.id && requester.role !== 'admin') {
+    if (request.requestedBy !== requester.id) {
       throw new ForbiddenException(
         'Only the requester can update this withdrawal',
       );
@@ -107,9 +170,14 @@ export class WithdrawalrequestsService {
 
   async remove(id: number, requester: AuthenticatedUser) {
     const request = await this.findOne(id, requester);
-    if (request.requestedBy !== requester.id && requester.role !== 'admin') {
+    if (request.requestedBy !== requester.id) {
       throw new ForbiddenException(
         'Only the requester can cancel this withdrawal',
+      );
+    }
+    if (request.status !== 'pending' || request.approvals.length > 0) {
+      throw new ConflictException(
+        'Only pending withdrawals without approvals can be cancelled',
       );
     }
     try {
@@ -131,6 +199,12 @@ export class WithdrawalrequestsService {
       'code' in error &&
       error.code === code
     );
+  }
+
+  private startOfToday() {
+    const today = new Date();
+    today.setUTCHours(0, 0, 0, 0);
+    return today;
   }
 
   private redactPayoutDetails<

@@ -1,10 +1,21 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Put,
+  Req,
+} from '@nestjs/common';
 import { Request } from 'express';
 import { UsersService } from './users.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { Roles } from '../auth/roles.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { UpdateProfileDto } from './dto/update-profile.dto';
 
 type AuthenticatedRequest = Request & { user: AuthenticatedUser };
 
@@ -27,6 +38,29 @@ export class UsersController {
   @Get(':id')
   findOne(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
     return this.usersService.findOne(+id, request.user);
+  }
+
+  @Get(':id/profile')
+  getProfile(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
+    return this.usersService.getProfile(+id, request.user);
+  }
+
+  @Put(':id/profile')
+  updateProfile(
+    @Param('id') id: string,
+    @Body() input: UpdateProfileDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.usersService.updateProfile(+id, input, request.user);
+  }
+
+  @Roles('admin')
+  @Patch(':id/status')
+  setStatus(
+    @Param('id') id: string,
+    @Body('isActive') isActive: boolean,
+  ) {
+    return this.usersService.setStatus(+id, isActive);
   }
 
   @Patch(':id')

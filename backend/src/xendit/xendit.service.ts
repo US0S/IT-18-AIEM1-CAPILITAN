@@ -8,14 +8,10 @@ import {
   Injectable,
   NotFoundException,
   ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import {
-  createHash,
-  createHmac,
-  randomUUID,
-  timingSafeEqual,
-} from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { PaymentStatus, Prisma } from '../generated/prisma/client';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
@@ -23,6 +19,8 @@ import { CashInDto } from './dto/cash-in.dto';
 import { CashOutDto } from './dto/cash-out.dto';
 import { TransactionsQueryDto } from './dto/transactions-query.dto';
 import { XenditWebhookDto } from './dto/xendit-webhook.dto';
+import { appendAuditEntry } from '../auditlogs/audit-chain';
+import { XENDIT_INVOICE_DEFAULTS } from './xendit.config';
 
 type ProviderObject = Record<string, unknown>;
 type PayoutDestination = {
@@ -31,9 +29,26 @@ type PayoutDestination = {
   accountNumber: string;
 };
 
-class XenditApiError extends Error {
-  constructor(readonly status: number) {
-    super('Xendit rejected the request');
+class XenditApiError extends HttpException {
+  constructor(readonly upstreamStatus: number) {
+    const responseStatus =
+      upstreamStatus === 429
+        ? HttpStatus.TOO_MANY_REQUESTS
+        : upstreamStatus >= 500
+          ? HttpStatus.SERVICE_UNAVAILABLE
+          : HttpStatus.BAD_GATEWAY;
+    super(
+      {
+        statusCode: responseStatus,
+        message:
+          responseStatus === HttpStatus.TOO_MANY_REQUESTS
+            ? 'Xendit rate limit reached'
+            : responseStatus === HttpStatus.SERVICE_UNAVAILABLE
+              ? 'Xendit is temporarily unavailable'
+              : 'Xendit rejected the request',
+      },
+      responseStatus,
+    );
   }
 }
 
@@ -45,21 +60,23 @@ export class XenditService {
   ) {}
 
   async cashIn(
-    accountId: number,
+    accountId: number | null,
     input: CashInDto,
     idempotencyKey: string | undefined,
     requester: AuthenticatedUser,
   ) {
+    if (requester.role.toLowerCase() === 'admin') {
+      throw new ForbiddenException('Administrators cannot initiate payments');
+    }
+    accountId = await this.resolvePersonalAccountId(accountId, requester.id);
+    const paymentMethod = input.paymentMethod ?? 'ALL';
     const key = this.requireIdempotencyKey(idempotencyKey);
     const existing = await this.prisma.transaction.findUnique({
       where: { idempotencyKey: key },
     });
     if (existing) {
       this.assertSameOperation(existing, 'cash_in', accountId, input.amount);
-      if (
-        existing.paymentChannel !== input.paymentMethod ||
-        existing.paymentReturnUrl !== (input.successReturnUrl ?? null)
-      ) {
+      if (existing.paymentChannel !== paymentMethod) {
         throw new ConflictException(
           'Idempotency-Key was already used with different payment options',
         );
@@ -74,6 +91,7 @@ export class XenditService {
     if (!ledger) {
       try {
         ledger = await this.prisma.$transaction(async (tx) => {
+          const referenceNo = `CI-${randomUUID()}`;
           const account = await tx.account.findUnique({
             where: { id: accountId },
           });
@@ -93,10 +111,10 @@ export class XenditService {
               amount: new Prisma.Decimal(input.amount),
               status: 'pending',
               paymentStatus: PaymentStatus.PENDING,
-              paymentChannel: input.paymentMethod,
-              paymentReturnUrl: input.successReturnUrl,
+              paymentChannel: paymentMethod,
+              paymentReturnUrl: this.invoiceReturnUrl('success', referenceNo),
               accountId,
-              referenceNo: `CI-${randomUUID()}`,
+              referenceNo,
               idempotencyKey: key,
             },
           });
@@ -120,10 +138,7 @@ export class XenditService {
         });
         if (!ledger) throw error;
         this.assertSameOperation(ledger, 'cash_in', accountId, input.amount);
-        if (
-          ledger.paymentChannel !== input.paymentMethod ||
-          ledger.paymentReturnUrl !== (input.successReturnUrl ?? null)
-        ) {
+        if (ledger.paymentChannel !== paymentMethod) {
           throw new ConflictException(
             'Idempotency-Key was already used with different payment options',
           );
@@ -137,27 +152,18 @@ export class XenditService {
       }
     }
 
-    const paymentRequest: ProviderObject = {
-      reference_id: ledger.referenceNo!,
-      type: 'PAY',
-      country: 'PH',
-      currency: 'PHP',
-      request_amount: input.amount,
-      capture_method: 'AUTOMATIC',
-      channel_code: input.paymentMethod,
-      channel_properties: {
-        ...(input.successReturnUrl && {
-          success_return_url: input.successReturnUrl,
-        }),
-      },
-    };
+    const paymentRequest: ProviderObject = this.createInvoicePayload(
+      ledger.referenceNo!,
+      input.amount,
+      requester.email,
+      paymentMethod,
+    );
 
     let providerResponse: ProviderObject;
     try {
-      providerResponse = await this.request('/v3/payment_requests', {
+      providerResponse = await this.request('/v2/invoices', {
         method: 'POST',
         headers: {
-          'api-version': '2024-11-11',
           'Idempotency-key': key,
         },
         body: JSON.stringify(paymentRequest),
@@ -166,14 +172,22 @@ export class XenditService {
       await this.handleProviderFailure(ledger, error, false);
     }
 
-    const checkoutUrl = this.extractCheckoutUrl(providerResponse!);
+    const checkoutUrl = this.stringValue(providerResponse!.invoice_url);
+    const invoiceId = this.stringValue(providerResponse!.id);
+    if (!checkoutUrl || !this.isHttpsUrl(checkoutUrl) || !invoiceId) {
+      await this.markCashInFailed(
+        ledger.id,
+        'Xendit did not return a valid invoice ID and checkout URL.',
+      );
+      throw new BadGatewayException(
+        'Xendit did not return a valid invoice ID and checkout URL',
+      );
+    }
     const updated = await this.prisma.$transaction(async (tx) => {
       const saved = await tx.transaction.update({
         where: { id: ledger!.id },
         data: {
-          providerId: this.stringValue(
-            providerResponse!.payment_request_id ?? providerResponse!.id,
-          ),
+          providerId: invoiceId,
           checkoutUrl,
         },
       });
@@ -192,6 +206,112 @@ export class XenditService {
     return this.toPaymentResponse(updated);
   }
 
+  async syncCashIn(referenceNo: string, requester: AuthenticatedUser) {
+    if (requester.role.toLowerCase() === 'admin') {
+      throw new ForbiddenException('Administrators cannot sync personal payments');
+    }
+
+    const ledger = await this.prisma.transaction.findFirst({
+      where: {
+        referenceNo,
+        type: 'cash_in',
+        account: { userId: requester.id },
+      },
+    });
+    if (!ledger) throw new NotFoundException('Cash-in transaction not found');
+    if (ledger.paymentStatus !== PaymentStatus.PENDING) {
+      return this.toPaymentResponse(ledger);
+    }
+    if (!ledger.providerId) {
+      throw new ConflictException('The Xendit invoice is not ready to sync');
+    }
+
+    const invoice = await this.request(
+      `/v2/invoices/${encodeURIComponent(ledger.providerId)}`,
+      { method: 'GET' },
+    );
+    this.assertInvoiceMatches(invoice, ledger);
+    const invoiceStatus = this.stringValue(invoice.status)?.toUpperCase();
+
+    if (invoiceStatus === 'PAID' || invoiceStatus === 'SETTLED') {
+      const updated = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "transactions" WHERE "id" = ${ledger.id} FOR UPDATE`;
+        const current = await tx.transaction.findUniqueOrThrow({
+          where: { id: ledger.id },
+        });
+        if (current.paymentStatus !== PaymentStatus.PENDING) return current;
+        if (!current.accountId) {
+          throw new BadRequestException('Cash-in has no personal account');
+        }
+        await tx.$queryRaw`SELECT "id" FROM "accounts" WHERE "id" = ${current.accountId} FOR UPDATE`;
+        const account = await tx.account.findUniqueOrThrow({
+          where: { id: current.accountId },
+        });
+        await tx.account.update({
+          where: { id: account.id },
+          data: { balance: { increment: current.amount } },
+        });
+        const settled = await tx.transaction.update({
+          where: { id: current.id },
+          data: {
+            paymentStatus: PaymentStatus.COMPLETED,
+            status: 'success',
+            statusNote: null,
+            providerId: this.stringValue(invoice.id) ?? current.providerId,
+          },
+        });
+        await this.appendAudit(
+          tx,
+          account.userId,
+          'cash_in.completed',
+          'Transaction',
+          current.id,
+          { referenceNo, source: 'xendit_invoice_sync', status: invoiceStatus },
+        );
+        return settled;
+      });
+      return this.toPaymentResponse(updated);
+    }
+
+    if (invoiceStatus === 'EXPIRED' || invoiceStatus === 'FAILED') {
+      const updated = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "transactions" WHERE "id" = ${ledger.id} FOR UPDATE`;
+        const current = await tx.transaction.findUniqueOrThrow({
+          where: { id: ledger.id },
+        });
+        if (current.paymentStatus !== PaymentStatus.PENDING) return current;
+        const failed = await tx.transaction.update({
+          where: { id: current.id },
+          data: {
+            paymentStatus: PaymentStatus.FAILED,
+            status: 'failed',
+            statusNote: `Xendit invoice status: ${invoiceStatus}.`,
+          },
+        });
+        const account = current.accountId
+          ? await tx.account.findUniqueOrThrow({
+              where: { id: current.accountId },
+              select: { userId: true },
+            })
+          : null;
+        if (account) {
+          await this.appendAudit(
+            tx,
+            account.userId,
+            'cash_in.failed',
+            'Transaction',
+            current.id,
+            { referenceNo, source: 'xendit_invoice_sync', status: invoiceStatus },
+          );
+        }
+        return failed;
+      });
+      return this.toPaymentResponse(updated);
+    }
+
+    return { ...this.toPaymentResponse(ledger), status: invoiceStatus ?? 'PENDING' };
+  }
+
   async cashOut(
     accountId: number,
     amount: number,
@@ -199,13 +319,37 @@ export class XenditService {
     idempotencyKey: string | undefined,
     requester: AuthenticatedUser,
   ) {
+    if (requester.role.toLowerCase() === 'admin') {
+      throw new ForbiddenException('Administrators cannot initiate payments');
+    }
     const key = this.requireIdempotencyKey(idempotencyKey);
+    const profile = await this.prisma.user.findUnique({
+      where: { id: requester.id },
+      select: {
+        fullName: true,
+        firstName: true,
+        lastName: true,
+        nickname: true,
+        contactNumber: true,
+      },
+    });
+    const destination: PayoutDestination = {
+      channelCode: input.channelCode,
+      accountHolderName:
+        input.accountHolderName?.trim() ||
+        profile?.nickname ||
+        [profile?.firstName, profile?.lastName].filter(Boolean).join(' ') ||
+        profile?.fullName ||
+        'NexusBank User',
+      accountNumber:
+        input.accountNumber?.trim() || profile?.contactNumber || '09171234567',
+    };
     let ledger = await this.prisma.transaction.findUnique({
       where: { idempotencyKey: key },
     });
     if (ledger) {
       this.assertSameOperation(ledger, 'cash_out', accountId, amount);
-      this.assertPayoutOptionsMatch(ledger, input);
+      this.assertPayoutOptionsMatch(ledger, destination);
       if (ledger.paymentStatus !== PaymentStatus.PENDING) {
         return this.toPaymentResponse(ledger);
       }
@@ -243,8 +387,8 @@ export class XenditService {
               accountId,
               referenceNo: `CO-${randomUUID()}`,
               idempotencyKey: key,
-              payoutChannel: input.channelCode,
-              payoutDetailsHash: this.payoutDetailsHash(input),
+              payoutChannel: destination.channelCode,
+              payoutDetailsHash: this.payoutDetailsHash(destination),
             },
           });
           await this.appendAudit(
@@ -267,7 +411,7 @@ export class XenditService {
         });
         if (!ledger) throw error;
         this.assertSameOperation(ledger, 'cash_out', accountId, amount);
-        this.assertPayoutOptionsMatch(ledger, input);
+        this.assertPayoutOptionsMatch(ledger, destination);
         if (ledger.paymentStatus !== PaymentStatus.PENDING) {
           return this.toPaymentResponse(ledger);
         }
@@ -275,9 +419,7 @@ export class XenditService {
     }
 
     await this.submitPayout(ledger, {
-      channelCode: input.channelCode,
-      accountHolderName: input.accountHolderName,
-      accountNumber: input.accountNumber,
+      ...destination,
     });
     const updated = await this.prisma.transaction.findUniqueOrThrow({
       where: { id: ledger.id },
@@ -375,7 +517,7 @@ export class XenditService {
         where: { id: initial.id },
       });
 
-      if (input.event === 'payment.capture') {
+      if (['payment.capture', 'invoice.paid'].includes(input.event)) {
         if (ledger.type !== 'cash_in')
           return { received: true, duplicate: true };
         this.assertWebhookAmount(input.data, ledger.amount);
@@ -397,6 +539,7 @@ export class XenditService {
           data: {
             paymentStatus: PaymentStatus.COMPLETED,
             status: 'success',
+            statusNote: null,
             providerId:
               this.stringValue(input.data.payment_id ?? input.data.id) ??
               ledger.providerId,
@@ -446,6 +589,7 @@ export class XenditService {
           data: {
             paymentStatus: PaymentStatus.COMPLETED,
             status: 'success',
+            statusNote: null,
             providerId:
               this.stringValue(input.data.payout_id ?? input.data.id) ??
               ledger.providerId,
@@ -480,6 +624,17 @@ export class XenditService {
         data: {
           paymentStatus: nextStatus,
           status: 'failed',
+          statusNote:
+            (
+              this.stringValue(
+                input.data.failure_reason ??
+                  input.data.failure_message ??
+                  input.data.reason,
+              ) ??
+              (payoutReversed
+                ? 'Xendit reported that the payout was reversed.'
+                : 'Xendit reported that the payout failed.')
+            ).slice(0, 1000),
           providerId:
             this.stringValue(input.data.payout_id ?? input.data.id) ??
             ledger.providerId,
@@ -594,24 +749,30 @@ export class XenditService {
     refundOnPermanentFailure: boolean,
   ): Promise<never> {
     if (error instanceof XenditApiError) {
-      if (error.status === 429) {
+      if (error.upstreamStatus === 429) {
         throw new HttpException(
           'Xendit rate limit reached; retry with the same idempotency key',
           HttpStatus.TOO_MANY_REQUESTS,
         );
       }
-      if (error.status === 409) {
+      if (error.upstreamStatus === 409) {
         throw new ConflictException(
           'Xendit detected a conflicting idempotency request',
         );
       }
-      if (error.status >= 500) {
+      if (error.upstreamStatus >= 500) {
         throw new ServiceUnavailableException(
           'Xendit is temporarily unavailable; retry with the same idempotency key',
         );
       }
-      if (refundOnPermanentFailure) await this.failAndRefund(ledger.id);
-      else await this.markCashInFailed(ledger.id);
+      if (refundOnPermanentFailure) {
+        await this.failAndRefund(ledger.id);
+      } else {
+        await this.markCashInFailed(
+          ledger.id,
+          'Xendit rejected the invoice request.',
+        );
+      }
       throw new BadGatewayException('Xendit rejected the payment request');
     }
     if (error instanceof ServiceUnavailableException) throw error;
@@ -634,6 +795,7 @@ export class XenditService {
         data: {
           paymentStatus: PaymentStatus.FAILED,
           status: 'failed',
+          statusNote: 'Xendit rejected the payout request.',
         },
       });
       await this.appendAudit(
@@ -649,7 +811,7 @@ export class XenditService {
     });
   }
 
-  private async markCashInFailed(transactionId: number) {
+  private async markCashInFailed(transactionId: number, statusNote: string) {
     await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "transactions" WHERE "id" = ${transactionId} FOR UPDATE`;
       const ledger = await tx.transaction.findUniqueOrThrow({
@@ -661,6 +823,7 @@ export class XenditService {
         data: {
           paymentStatus: PaymentStatus.FAILED,
           status: 'failed',
+          statusNote,
         },
       });
       if (ledger.accountId) {
@@ -739,32 +902,12 @@ export class XenditService {
     entityId: number,
     details: Prisma.InputJsonObject,
   ) {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(7281, 1)`;
-    const previous = await tx.auditLog.findFirst({
-      where: { hash: { not: null } },
-      orderBy: { id: 'desc' },
-      select: { hash: true },
-    });
-    const previousHash = previous?.hash ?? null;
-    const canonical = JSON.stringify({
+    await appendAuditEntry(tx, {
       userId,
       action,
       entityType,
       entityId,
       details,
-      previousHash,
-    });
-    const hash = createHash('sha256').update(canonical).digest('hex');
-    await tx.auditLog.create({
-      data: {
-        userId,
-        action,
-        entityType,
-        entityId,
-        previousHash,
-        hash,
-        details,
-      },
     });
   }
 
@@ -775,14 +918,15 @@ export class XenditService {
         'Xendit webhook token is not configured',
       );
     }
-    if (!token) throw new ForbiddenException('Invalid Xendit callback token');
+    if (!token)
+      throw new UnauthorizedException('Invalid Xendit callback token');
     const providedBuffer = Buffer.from(token);
     const expectedBuffer = Buffer.from(expected);
     if (
       providedBuffer.length !== expectedBuffer.length ||
       !timingSafeEqual(providedBuffer, expectedBuffer)
     ) {
-      throw new ForbiddenException('Invalid Xendit callback token');
+      throw new UnauthorizedException('Invalid Xendit callback token');
     }
   }
 
@@ -792,14 +936,16 @@ export class XenditService {
     payout = false,
   ) {
     const currency = data.currency ?? data.source_currency;
-    if (typeof currency === 'string' && currency !== 'PHP') {
+    if (currency !== 'PHP') {
       throw new BadRequestException('Webhook currency does not match');
     }
     const usesMinorUnits = payout && data.source_amount !== undefined;
     const amount = payout
       ? (data.source_amount ?? data.amount)
       : (data.capture_amount ?? data.amount ?? data.request_amount);
-    if (amount === undefined) return;
+    if (amount === undefined) {
+      throw new BadRequestException('Webhook amount is required');
+    }
     const expectedAmount = usesMinorUnits ? expected.mul(100) : expected;
     if (
       (typeof amount !== 'number' && typeof amount !== 'string') ||
@@ -829,7 +975,7 @@ export class XenditService {
 
   private assertPayoutOptionsMatch(
     existing: Prisma.TransactionGetPayload<object>,
-    input: CashOutDto,
+    input: PayoutDestination,
   ) {
     if (existing.payoutDetailsHash !== this.payoutDetailsHash(input)) {
       throw new ConflictException(
@@ -861,47 +1007,124 @@ export class XenditService {
     return key;
   }
 
+  private async resolvePersonalAccountId(
+    accountId: number | null,
+    userId: number,
+  ) {
+    if (accountId !== null) {
+      const requestedAccount = await this.prisma.account.findUnique({
+        where: { id: accountId },
+      });
+      if (requestedAccount && requestedAccount.userId !== userId) {
+        throw new ForbiddenException(
+          'You can only add funds to your own account',
+        );
+      }
+      if (requestedAccount?.status === 'active') return requestedAccount.id;
+    }
+
+    return await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${userId} FOR UPDATE`;
+      const activeAccount = await tx.account.findFirst({
+        where: { userId, status: 'active' },
+        orderBy: { id: 'asc' },
+      });
+      if (activeAccount) return activeAccount.id;
+      const account = await tx.account.create({
+        data: {
+          userId,
+          accountNumber: `NB-${randomUUID()}`,
+          status: 'active',
+        },
+      });
+      return account.id;
+    });
+  }
+
+  private createInvoicePayload(
+    referenceNo: string,
+    amount: number,
+    payerEmail: string,
+    paymentMethod: string,
+  ): ProviderObject {
+    return {
+      external_id: referenceNo,
+      amount,
+      payer_email: payerEmail,
+      description:
+        this.config.get<string>('XENDIT_INVOICE_DESCRIPTION') ??
+        XENDIT_INVOICE_DEFAULTS.description,
+      currency: XENDIT_INVOICE_DEFAULTS.currency,
+      invoice_duration: XENDIT_INVOICE_DEFAULTS.durationSeconds,
+      success_redirect_url: this.invoiceReturnUrl('success', referenceNo),
+      failure_redirect_url: this.invoiceReturnUrl('failed', referenceNo),
+      ...(paymentMethod !== 'ALL' && { payment_methods: [paymentMethod] }),
+    };
+  }
+
+  private invoiceReturnUrl(status: 'success' | 'failed', referenceNo: string) {
+    const frontendUrl = this.config.get<string>('FRONTEND_URL');
+    const configuredUrl =
+      status === 'success'
+        ? XENDIT_INVOICE_DEFAULTS.successReturnUrl
+        : XENDIT_INVOICE_DEFAULTS.failureReturnUrl;
+    const url = new URL(configuredUrl);
+    if (frontendUrl) {
+      const frontend = new URL(frontendUrl);
+      url.protocol = frontend.protocol;
+      url.host = frontend.host;
+    }
+    url.searchParams.set('referenceNo', referenceNo);
+    return url.toString();
+  }
+
+  private assertInvoiceMatches(
+    invoice: ProviderObject,
+    ledger: Prisma.TransactionGetPayload<object>,
+  ) {
+    const externalId = this.stringValue(invoice.external_id);
+    if (!externalId || externalId !== ledger.referenceNo) {
+      throw new BadGatewayException(
+        'Xendit invoice reference does not match the cash-in',
+      );
+    }
+    if (invoice.currency !== XENDIT_INVOICE_DEFAULTS.currency) {
+      throw new BadGatewayException(
+        'Xendit invoice currency does not match the cash-in',
+      );
+    }
+    const amount = invoice.amount;
+    if (
+      (typeof amount !== 'number' && typeof amount !== 'string') ||
+      !/^\d+(\.\d{1,2})?$/.test(String(amount)) ||
+      !new Prisma.Decimal(String(amount)).equals(ledger.amount)
+    ) {
+      throw new BadGatewayException(
+        'Xendit invoice amount does not match the cash-in',
+      );
+    }
+  }
+
   private toPaymentResponse(ledger: Prisma.TransactionGetPayload<object>) {
     return {
       transactionId: ledger.id,
       referenceNo: ledger.referenceNo,
       paymentStatus: ledger.paymentStatus,
+      status: ledger.paymentStatus,
+      invoiceId: ledger.type === 'cash_in' ? ledger.providerId : null,
+      invoiceUrl: ledger.type === 'cash_in' ? ledger.checkoutUrl : null,
       paymentAction: ledger.checkoutUrl
         ? { type: 'REDIRECT', url: ledger.checkoutUrl }
         : null,
     };
   }
 
-  private extractCheckoutUrl(response: ProviderObject) {
-    const direct = this.stringValue(
-      response.checkout_url ?? response.payment_url ?? response.redirect_url,
-    );
-    if (direct && this.isHttpUrl(direct)) return direct;
-    if (Array.isArray(response.actions)) {
-      for (const action of response.actions) {
-        if (
-          typeof action === 'object' &&
-          action !== null &&
-          !Array.isArray(action)
-        ) {
-          const actionObject = action as ProviderObject;
-          const url = this.stringValue(actionObject.value ?? actionObject.url);
-          if (
-            url &&
-            this.isHttpUrl(url) &&
-            (actionObject.descriptor === 'WEB_URL' ||
-              actionObject.type === 'REDIRECT_CUSTOMER')
-          ) {
-            return url;
-          }
-        }
-      }
+  private isHttpsUrl(value: string) {
+    try {
+      return new URL(value).protocol === 'https:';
+    } catch {
+      return false;
     }
-    return null;
-  }
-
-  private isHttpUrl(value: string) {
-    return /^https?:\/\//i.test(value);
   }
 
   private stringValue(value: unknown): string | undefined {
