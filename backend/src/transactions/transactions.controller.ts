@@ -7,10 +7,12 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Query,
   Req,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { AuthenticatedUser } from '../auth/auth.types';
+import type { ListQuery } from '../common/list-query';
 import { Roles } from '../auth/roles.decorator';
 import { TransactionsService } from './transactions.service';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
@@ -29,8 +31,11 @@ export class TransactionsController {
   }
 
   @Get()
-  findAll(@Req() request: Request & { user: AuthenticatedUser }) {
-    return this.transactionsService.findAll(request.user);
+  findAll(
+    @Req() request: Request & { user: AuthenticatedUser },
+    @Query() query: ListQuery,
+  ) {
+    return this.transactionsService.findAll(request.user, query);
   }
 
   @Get(':id')

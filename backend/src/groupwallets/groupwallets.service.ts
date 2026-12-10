@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -6,6 +7,13 @@ import {
 } from '@nestjs/common';
 import { appendAuditEntry } from '../auditlogs/audit-chain';
 import { AuthenticatedUser } from '../auth/auth.types';
+import {
+  hasListQuery,
+  listPage,
+  normalizeListQuery,
+  type ListQuery,
+} from '../common/list-query';
+import { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { effectiveApprovalsRequired } from './group-approvals';
 import { CreateGroupwalletDto } from './dto/create-groupwallet.dto';
@@ -36,48 +44,120 @@ export class GroupwalletsService {
     }
   }
 
-  async findAll(requester: AuthenticatedUser) {
-    if (requester.role.toLowerCase() === 'admin') {
-      const wallets = await this.prisma.groupWallet.findMany({
+  async findAll(requester: AuthenticatedUser, query: ListQuery = {}) {
+    const isAdmin = requester.role.toLowerCase() === 'admin';
+    const adminInclude = {
+      owner: {
+        select: {
+          fullName: true,
+          firstName: true,
+          lastName: true,
+          nickname: true,
+        },
+      },
+      members: {
         include: {
-          owner: {
+          user: {
             select: {
               fullName: true,
               firstName: true,
               lastName: true,
               nickname: true,
+              email: true,
             },
           },
-          members: {
-            include: {
-              user: {
-                select: {
-                  fullName: true,
-                  firstName: true,
-                  lastName: true,
-                  nickname: true,
-                  email: true,
-                },
-              },
-            },
-          },
-          _count: { select: { members: true } },
         },
+      },
+      _count: { select: { members: true } },
+    } as const;
+    const memberInclude = { members: true } as const;
+
+    if (!hasListQuery(query)) {
+      if (isAdmin) {
+        const wallets = await this.prisma.groupWallet.findMany({
+          include: adminInclude,
+          orderBy: { id: 'asc' },
+        });
+        return wallets.map((wallet) => ({
+          ...this.withEffectiveApprovals(wallet),
+          ownerName: this.userName(wallet.owner),
+          totalMembers: wallet._count.members,
+        }));
+      }
+
+      const wallets = await this.prisma.groupWallet.findMany({
+        where: { members: { some: { userId: requester.id } } },
+        include: memberInclude,
         orderBy: { id: 'asc' },
       });
-      return wallets.map((wallet) => ({
+      return wallets.map((wallet) => this.withEffectiveApprovals(wallet));
+    }
+
+    const { page, limit, skip, search } = normalizeListQuery(query);
+    const clauses: Prisma.GroupWalletWhereInput[] = [];
+    if (!isAdmin) {
+      clauses.push({ members: { some: { userId: requester.id } } });
+    }
+    if (query.status?.trim()) {
+      const status = query.status.trim();
+      if (!['active', 'archived'].includes(status.toLowerCase())) {
+        throw new BadRequestException('status must be ACTIVE or ARCHIVED');
+      }
+      clauses.push({ status: { equals: status, mode: 'insensitive' } });
+    }
+    if (search) {
+      const searchConditions: Prisma.GroupWalletWhereInput[] = [
+        { name: { contains: search, mode: 'insensitive' } },
+        { inviteCode: { contains: search, mode: 'insensitive' } },
+      ];
+      if (isAdmin) {
+        searchConditions.push(
+          { owner: { fullName: { contains: search, mode: 'insensitive' } } },
+          { owner: { nickname: { contains: search, mode: 'insensitive' } } },
+          { owner: { firstName: { contains: search, mode: 'insensitive' } } },
+          { owner: { lastName: { contains: search, mode: 'insensitive' } } },
+        );
+      }
+      clauses.push({
+        OR: searchConditions,
+      });
+    }
+    const where: Prisma.GroupWalletWhereInput = clauses.length ? { AND: clauses } : {};
+    if (isAdmin) {
+      const [wallets, total] = await Promise.all([
+        this.prisma.groupWallet.findMany({
+          where,
+          include: adminInclude,
+          orderBy: { id: 'asc' },
+          skip,
+          take: limit,
+        }),
+        this.prisma.groupWallet.count({ where }),
+      ]);
+      const items = wallets.map((wallet) => ({
         ...this.withEffectiveApprovals(wallet),
         ownerName: this.userName(wallet.owner),
         totalMembers: wallet._count.members,
       }));
+      return listPage(items, total, page, limit);
     }
 
-    const wallets = await this.prisma.groupWallet.findMany({
-      where: { members: { some: { userId: requester.id } } },
-      include: { members: true },
-      orderBy: { id: 'asc' },
-    });
-    return wallets.map((wallet) => this.withEffectiveApprovals(wallet));
+    const [wallets, total] = await Promise.all([
+      this.prisma.groupWallet.findMany({
+        where,
+        include: memberInclude,
+        orderBy: { id: 'asc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.groupWallet.count({ where }),
+    ]);
+    return listPage(
+      wallets.map((wallet) => this.withEffectiveApprovals(wallet)),
+      total,
+      page,
+      limit,
+    );
   }
 
   async adminOverview(id: number, requester: AuthenticatedUser) {

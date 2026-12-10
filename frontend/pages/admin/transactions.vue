@@ -3,6 +3,7 @@ import type { LedgerTransaction, TransactionDetail } from '~/types/api';
 
 definePageMeta({ middleware: 'admin' });
 
+const PAGE_SIZE = 15;
 const admin = useAdminStore();
 const loading = ref(true);
 const errorMessage = ref('');
@@ -10,6 +11,11 @@ const selectedTransaction = ref<TransactionDetail | null>(null);
 const detailsLoading = ref(false);
 const detailsError = ref('');
 const copyMessage = ref('');
+const searchQuery = ref('');
+const scopeFilter = ref<'all' | 'personal' | 'group'>('all');
+const typeFilter = ref('all');
+const statusFilter = ref<'all' | 'COMPLETED' | 'PENDING' | 'FAILED'>('all');
+const currentPage = ref(1);
 
 function transactionType(type: string) {
   const normalized = type.toLowerCase();
@@ -51,8 +57,60 @@ function userName(transaction: LedgerTransaction) {
     '—';
 }
 
+const transactionTypes = computed(() =>
+  [...new Set(admin.transactions.map((transaction) => transactionType(transaction.type)))]
+    .sort((left, right) => left.localeCompare(right)),
+);
+const filteredTransactions = computed(() => {
+  const term = searchQuery.value.trim().toLowerCase();
+  return admin.transactions.filter((transaction) => {
+    const type = transactionType(transaction.type);
+    const status = transactionStatus(transaction);
+    const scope = transaction.groupId !== null && transaction.groupId !== undefined
+      ? 'group'
+      : 'personal';
+    const matchesScope = scopeFilter.value === 'all' || scope === scopeFilter.value;
+    const matchesType = typeFilter.value === 'all' || type === typeFilter.value;
+    const matchesStatus = statusFilter.value === 'all' || status === statusFilter.value;
+    const searchText = [
+      transaction.referenceNo,
+      transactionType(transaction.type),
+      userName(transaction),
+      transaction.group?.name,
+      transaction.amount,
+      formatPhp(transaction.amount),
+      transaction.withdrawalRequest?.purpose,
+      transaction.contribution?.title,
+      status,
+    ].filter(Boolean).join(' ').toLowerCase();
+    return matchesScope && matchesType && matchesStatus && (!term || searchText.includes(term));
+  });
+});
+const totalPages = computed(() =>
+  Math.max(1, Math.ceil(filteredTransactions.value.length / PAGE_SIZE)),
+);
+const pageTransactions = computed(() => {
+  const start = (currentPage.value - 1) * PAGE_SIZE;
+  return filteredTransactions.value.slice(start, start + PAGE_SIZE);
+});
+const hasActiveFilters = computed(
+  () =>
+    Boolean(searchQuery.value.trim()) ||
+    scopeFilter.value !== 'all' ||
+    typeFilter.value !== 'all' ||
+    statusFilter.value !== 'all',
+);
+
+watch([searchQuery, scopeFilter, typeFilter, statusFilter], () => {
+  currentPage.value = 1;
+});
+watch(totalPages, (pages) => {
+  if (currentPage.value > pages) currentPage.value = pages;
+});
+
 async function load() {
   loading.value = true;
+  currentPage.value = 1;
   errorMessage.value = '';
   try {
     await admin.fetchTransactions();
@@ -94,6 +152,14 @@ function closeDetails() {
   copyMessage.value = '';
 }
 
+function resetFilters() {
+  searchQuery.value = '';
+  scopeFilter.value = 'all';
+  typeFilter.value = 'all';
+  statusFilter.value = 'all';
+  currentPage.value = 1;
+}
+
 onMounted(load);
 </script>
 
@@ -113,34 +179,102 @@ onMounted(load);
     <p v-if="errorMessage" class="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">
       {{ errorMessage }}
     </p>
+    <section
+      v-if="!loading"
+      class="panel mb-5 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-[minmax(16rem,1fr)_10rem_12rem_12rem_auto]"
+      aria-label="Filter transactions"
+    >
+      <label class="relative block space-y-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        Search transactions
+        <input
+          v-model="searchQuery"
+          class="field mt-1 pr-10 normal-case tracking-normal"
+          placeholder="Search reference, user, group, type, or amount..."
+          type="search"
+        >
+        <button
+          v-if="searchQuery"
+          class="absolute right-3 top-7 text-xl leading-none text-slate-400 hover:text-navy"
+          aria-label="Clear search"
+          type="button"
+          @click="searchQuery = ''"
+        >
+          ×
+        </button>
+      </label>
+      <label class="block space-y-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        Scope
+        <select v-model="scopeFilter" class="field mt-1 normal-case tracking-normal">
+          <option value="all">All scopes</option>
+          <option value="personal">Personal</option>
+          <option value="group">Group</option>
+        </select>
+      </label>
+      <label class="block space-y-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        Type
+        <select v-model="typeFilter" class="field mt-1 normal-case tracking-normal">
+          <option value="all">All types</option>
+          <option v-for="type in transactionTypes" :key="type" :value="type">{{ type }}</option>
+        </select>
+      </label>
+      <label class="block space-y-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        Status
+        <select v-model="statusFilter" class="field mt-1 normal-case tracking-normal">
+          <option value="all">All statuses</option>
+          <option value="COMPLETED">Completed</option>
+          <option value="PENDING">Pending</option>
+          <option value="FAILED">Failed</option>
+        </select>
+      </label>
+      <div class="flex items-end">
+        <button
+          class="btn btn-secondary w-full"
+          :disabled="!hasActiveFilters"
+          type="button"
+          @click="resetFilters"
+        >
+          Reset
+        </button>
+      </div>
+    </section>
     <p v-if="loading" class="panel p-8 text-slate-600">Loading transactions…</p>
-    <div v-else-if="admin.transactions.length" class="panel overflow-x-auto">
-      <table class="min-w-full text-left text-sm">
-        <thead class="bg-slate-50 text-xs uppercase text-slate-500">
-          <tr>
-            <th class="px-5 py-4">Date</th>
-            <th class="px-5 py-4">Type</th>
-            <th class="px-5 py-4">User</th>
-            <th class="px-5 py-4">Group</th>
-            <th class="px-5 py-4">Amount</th>
-            <th class="px-5 py-4">Status</th>
-            <th class="px-5 py-4">Reference</th>
-            <th class="px-5 py-4">Details</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-slate-200">
-          <tr v-for="transaction in admin.transactions" :key="transaction.id">
-            <td class="whitespace-nowrap px-5 py-4 text-slate-600">{{ transaction.createdAt ? new Date(transaction.createdAt).toLocaleString() : '—' }}</td>
-            <td class="whitespace-nowrap px-5 py-4 font-semibold text-navy">{{ transactionType(transaction.type) }}</td>
-            <td class="px-5 py-4 text-slate-600">{{ userName(transaction) }}</td>
-            <td class="px-5 py-4 text-slate-600">{{ transaction.group?.name || '—' }}</td>
-            <td class="whitespace-nowrap px-5 py-4 font-semibold text-navy">{{ formatPhp(transaction.amount) }}</td>
-            <td class="px-5 py-4"><span class="rounded-full px-2.5 py-1 text-xs font-bold" :class="statusClass(transactionStatus(transaction))">{{ transactionStatus(transaction) }}</span></td>
-            <td class="px-5 py-4 text-slate-600">{{ transaction.referenceNo || '—' }}</td>
-            <td class="px-5 py-4"><button class="btn btn-secondary whitespace-nowrap" type="button" @click="showDetails(transaction.id)">Details →</button></td>
-          </tr>
-        </tbody>
-      </table>
+    <div v-else-if="admin.transactions.length" class="panel overflow-hidden">
+      <div v-if="pageTransactions.length" class="overflow-x-auto">
+        <table class="min-w-full text-left text-sm">
+          <thead class="bg-slate-50 text-xs uppercase text-slate-500">
+            <tr>
+              <th class="px-5 py-4">Date</th>
+              <th class="px-5 py-4">Type</th>
+              <th class="px-5 py-4">User</th>
+              <th class="px-5 py-4">Group</th>
+              <th class="px-5 py-4">Amount</th>
+              <th class="px-5 py-4">Status</th>
+              <th class="px-5 py-4">Reference</th>
+              <th class="px-5 py-4">Details</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200">
+            <tr v-for="transaction in pageTransactions" :key="transaction.id">
+              <td class="whitespace-nowrap px-5 py-4 text-slate-600">{{ transaction.createdAt ? new Date(transaction.createdAt).toLocaleString() : '—' }}</td>
+              <td class="whitespace-nowrap px-5 py-4 font-semibold text-navy">{{ transactionType(transaction.type) }}</td>
+              <td class="px-5 py-4 text-slate-600">{{ userName(transaction) }}</td>
+              <td class="px-5 py-4 text-slate-600">{{ transaction.group?.name || '—' }}</td>
+              <td class="whitespace-nowrap px-5 py-4 font-semibold text-navy">{{ formatPhp(transaction.amount) }}</td>
+              <td class="px-5 py-4"><span class="rounded-full px-2.5 py-1 text-xs font-bold" :class="statusClass(transactionStatus(transaction))">{{ transactionStatus(transaction) }}</span></td>
+              <td class="px-5 py-4 text-slate-600">{{ transaction.referenceNo || '—' }}</td>
+              <td class="px-5 py-4"><button class="btn btn-secondary whitespace-nowrap" type="button" @click="showDetails(transaction.id)">Details →</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-else class="p-8 text-center text-slate-600">No transactions match the selected search and filters.</p>
+      <TablePagination
+        :current-page="currentPage"
+        :page-size="PAGE_SIZE"
+        :total-items="filteredTransactions.length"
+        item-label="transactions"
+        @page-change="currentPage = $event"
+      />
     </div>
     <p v-else-if="!loading" class="panel p-8 text-center text-slate-600">No transactions found.</p>
 

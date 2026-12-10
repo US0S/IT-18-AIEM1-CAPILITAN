@@ -55,19 +55,10 @@ const filteredUsers = computed(() => {
 const totalPages = computed(() =>
   Math.max(1, Math.ceil(filteredUsers.value.length / PAGE_SIZE)),
 );
-const pageNumbers = computed(() =>
-  Array.from({ length: totalPages.value }, (_, index) => index + 1),
-);
 const pageUsers = computed(() => {
   const start = (currentPage.value - 1) * PAGE_SIZE;
   return filteredUsers.value.slice(start, start + PAGE_SIZE);
 });
-const firstVisibleUser = computed(() =>
-  filteredUsers.value.length ? (currentPage.value - 1) * PAGE_SIZE + 1 : 0,
-);
-const lastVisibleUser = computed(() =>
-  Math.min(currentPage.value * PAGE_SIZE, filteredUsers.value.length),
-);
 
 watch([searchQuery, roleFilter, statusFilter], () => {
   currentPage.value = 1;
@@ -318,41 +309,13 @@ onMounted(load);
         <p v-else class="p-8 text-center text-slate-600">
           {{ admin.users.length ? 'No users match the selected search and filters.' : 'No users found.' }}
         </p>
-        <footer class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-5 py-4">
-          <p class="text-sm text-slate-600">
-            Showing {{ firstVisibleUser }}–{{ lastVisibleUser }} of {{ filteredUsers.length }} users
-          </p>
-          <nav class="flex flex-wrap items-center gap-1" aria-label="User table pagination">
-            <button
-              class="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-              :disabled="currentPage === 1"
-              type="button"
-              @click="currentPage -= 1"
-            >
-              Previous
-            </button>
-            <button
-              v-for="page in pageNumbers"
-              :key="page"
-              class="min-w-10 rounded-lg border px-3 py-2 text-sm font-semibold"
-              :class="currentPage === page ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-200 text-slate-700 hover:bg-slate-50'"
-              :aria-current="currentPage === page ? 'page' : undefined"
-              :aria-label="`Page ${page}`"
-              type="button"
-              @click="currentPage = page"
-            >
-              {{ page }}
-            </button>
-            <button
-              class="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-              :disabled="currentPage === totalPages"
-              type="button"
-              @click="currentPage += 1"
-            >
-              Next
-            </button>
-          </nav>
-        </footer>
+        <TablePagination
+          :current-page="currentPage"
+          :page-size="PAGE_SIZE"
+          :total-items="filteredUsers.length"
+          item-label="users"
+          @page-change="currentPage = $event"
+        />
       </div>
     </template>
 
@@ -367,14 +330,11 @@ onMounted(load);
         aria-modal="true"
         role="dialog"
       >
-        <header class="flex items-start justify-between gap-4">
+        <header>
           <div>
             <p class="text-xs font-bold uppercase tracking-[0.15em] text-primary">Administrator access</p>
             <h2 id="add-admin-title" class="mt-1 text-2xl font-bold text-navy">Add New Administrator</h2>
           </div>
-          <button class="btn btn-secondary" :disabled="submittingAdmin" type="button" @click="closeAddAdmin">
-            Close
-          </button>
         </header>
 
         <form class="mt-5 grid gap-4 sm:grid-cols-2" @submit.prevent="createAdmin">

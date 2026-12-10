@@ -44,6 +44,47 @@ describe('UsersService', () => {
     });
   });
 
+  it('searches, filters, and paginates users with a safe projection', async () => {
+    prisma.user.findMany.mockResolvedValue([{ id: 22, email: 'ada@example.com' }]);
+    prisma.user.count.mockResolvedValue(16);
+
+    await expect(
+      service.findAll({
+        page: '2',
+        search: 'Ada',
+        role: 'ADMIN',
+        status: 'active',
+      }),
+    ).resolves.toEqual({
+      items: [{ id: 22, email: 'ada@example.com' }],
+      total: 16,
+      page: 2,
+      limit: 15,
+      totalPages: 2,
+    });
+
+    const query = prisma.user.findMany.mock.calls[0]?.[0] as {
+      where: { AND: Array<Record<string, unknown>> };
+      skip: number;
+      take: number;
+      select: Record<string, unknown>;
+    };
+    expect(query.skip).toBe(15);
+    expect(query.take).toBe(15);
+    expect(query.where.AND).toEqual(
+      expect.arrayContaining([
+        { role: { equals: 'admin', mode: 'insensitive' } },
+        { isActive: true },
+        {
+          OR: expect.arrayContaining([
+            { email: { contains: 'Ada', mode: 'insensitive' } },
+          ]),
+        },
+      ]),
+    );
+    expect(query.select).not.toHaveProperty('passwordHash');
+  });
+
   it('creates an administrator atomically with a hashed password, account, and audit event', async () => {
     prisma.user.findUnique.mockResolvedValue(null);
     prisma.user.create.mockResolvedValue({

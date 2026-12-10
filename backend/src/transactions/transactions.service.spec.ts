@@ -41,6 +41,10 @@ describe('TransactionsService', () => {
           { groupId: null, vault: { userId: 21 } },
         ],
       },
+      include: {
+        withdrawalRequest: { select: { purpose: true } },
+        contribution: { select: { title: true } },
+      },
       orderBy: { createdAt: 'desc' },
     });
   });
@@ -65,6 +69,54 @@ describe('TransactionsService', () => {
         orderBy: { createdAt: 'desc' },
       }),
     );
+  });
+
+  it('filters and paginates administrator ledger queries', async () => {
+    prisma.transaction.findMany.mockResolvedValue([{ id: 21 }]);
+    prisma.transaction.count.mockResolvedValue(31);
+
+    await expect(
+      service.findAll(
+        { id: 1, email: 'admin@example.com', role: 'admin' },
+        {
+          page: '2',
+          limit: '15',
+          search: 'Ada',
+          type: 'cash_in',
+          status: 'COMPLETED',
+          scope: 'PERSONAL',
+        },
+      ),
+    ).resolves.toEqual({
+      items: [{ id: 21 }],
+      total: 31,
+      page: 2,
+      limit: 15,
+      totalPages: 3,
+    });
+
+    const query = prisma.transaction.findMany.mock.calls[0]?.[0] as {
+      where: { AND: Array<Record<string, unknown>> };
+      skip: number;
+      take: number;
+    };
+    expect(query.skip).toBe(15);
+    expect(query.take).toBe(15);
+    expect(query.where.AND).toEqual(
+      expect.arrayContaining([
+        { type: { contains: 'cash_in', mode: 'insensitive' } },
+        { groupId: null },
+        {
+          OR: [
+            { paymentStatus: 'COMPLETED' },
+            { paymentStatus: null, status: 'success' },
+          ],
+        },
+      ]),
+    );
+    expect(prisma.transaction.count).toHaveBeenCalledWith({
+      where: query.where,
+    });
   });
 
   it('returns normalized personal transaction details for the owner', async () => {

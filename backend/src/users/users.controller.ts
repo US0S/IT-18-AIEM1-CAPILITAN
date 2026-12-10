@@ -7,6 +7,7 @@ import {
   Patch,
   Post,
   Put,
+  Query,
   Req,
 } from '@nestjs/common';
 import { Request } from 'express';
@@ -16,6 +17,7 @@ import { UpdateUserDto } from './dto/update-user.dto';
 import { Roles } from '../auth/roles.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { UpdateProfileDto } from './dto/update-profile.dto';
+import type { ListQuery } from '../common/list-query';
 
 type AuthenticatedRequest = Request & { user: AuthenticatedUser };
 
@@ -34,8 +36,8 @@ export class UsersController {
 
   @Roles('admin')
   @Get()
-  findAll() {
-    return this.usersService.findAll();
+  findAll(@Query() query: ListQuery) {
+    return this.usersService.findAll(query);
   }
 
   @Get(':id')

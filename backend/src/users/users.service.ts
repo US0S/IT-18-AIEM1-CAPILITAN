@@ -10,6 +10,13 @@ import { appendAuditEntry } from '../auditlogs/audit-chain';
 import { PrismaService } from '../prisma/prisma.service';
 import { hashPassword } from '../auth/password';
 import { AuthenticatedUser } from '../auth/auth.types';
+import {
+  hasListQuery,
+  listPage,
+  normalizeListQuery,
+  type ListQuery,
+} from '../common/list-query';
+import { Prisma } from '../generated/prisma/client';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
@@ -85,21 +92,65 @@ export class UsersService {
     }
   }
 
-  findAll() {
-    return this.prisma.user.findMany({
-      select: {
-        id: true,
-        fullName: true,
-        firstName: true,
-        lastName: true,
-        nickname: true,
-        email: true,
-        role: true,
-        isActive: true,
-        createdAt: true,
-      },
-      orderBy: { id: 'desc' },
-    });
+  async findAll(query: ListQuery = {}) {
+    const select = {
+      id: true,
+      fullName: true,
+      firstName: true,
+      lastName: true,
+      nickname: true,
+      email: true,
+      role: true,
+      isActive: true,
+      createdAt: true,
+    } as const;
+    if (!hasListQuery(query)) {
+      return this.prisma.user.findMany({
+        select,
+        orderBy: { id: 'desc' },
+      });
+    }
+
+    const { page, limit, skip, search } = normalizeListQuery(query);
+    const clauses: Prisma.UserWhereInput[] = [];
+    if (query.role?.trim()) {
+      const role = query.role.trim().toLowerCase();
+      if (!['admin', 'member'].includes(role)) {
+        throw new BadRequestException('role must be ADMIN or MEMBER');
+      }
+      clauses.push({
+        role: { equals: role, mode: 'insensitive' },
+      });
+    }
+    if (query.status?.trim()) {
+      const status = query.status.trim().toLowerCase();
+      if (status === 'active') clauses.push({ isActive: true });
+      else if (status === 'deactivated') clauses.push({ isActive: false });
+      else throw new BadRequestException('status must be active or deactivated');
+    }
+    if (search) {
+      clauses.push({
+        OR: [
+          { firstName: { contains: search, mode: 'insensitive' } },
+          { lastName: { contains: search, mode: 'insensitive' } },
+          { nickname: { contains: search, mode: 'insensitive' } },
+          { fullName: { contains: search, mode: 'insensitive' } },
+          { email: { contains: search, mode: 'insensitive' } },
+        ],
+      });
+    }
+    const where: Prisma.UserWhereInput = clauses.length ? { AND: clauses } : {};
+    const [items, total] = await Promise.all([
+      this.prisma.user.findMany({
+        where,
+        select,
+        orderBy: { id: 'desc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.user.count({ where }),
+    ]);
+    return listPage(items, total, page, limit);
   }
 
   async findOne(id: number, requester: AuthenticatedUser) {

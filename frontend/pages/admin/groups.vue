@@ -3,15 +3,52 @@ import type { AdminGroupOverview } from '~/types/api';
 
 definePageMeta({ middleware: 'admin' });
 
+const PAGE_SIZE = 15;
 const admin = useAdminStore();
 const loading = ref(true);
 const errorMessage = ref('');
 const selectedGroup = ref<AdminGroupOverview | null>(null);
 const detailsLoading = ref(false);
 const detailsError = ref('');
+const searchQuery = ref('');
+const statusFilter = ref<'all' | 'active' | 'archived'>('all');
+const currentPage = ref(1);
+
+const filteredGroups = computed(() => {
+  const term = searchQuery.value.trim().toLowerCase();
+  return admin.groups.filter((group) => {
+    const matchesSearch =
+      !term ||
+      [group.name, group.ownerName, group.inviteCode]
+        .filter((value): value is string => Boolean(value))
+        .some((value) => value.toLowerCase().includes(term));
+    const matchesStatus =
+      statusFilter.value === 'all' ||
+      group.status.toLowerCase() === statusFilter.value;
+    return matchesSearch && matchesStatus;
+  });
+});
+const totalPages = computed(() =>
+  Math.max(1, Math.ceil(filteredGroups.value.length / PAGE_SIZE)),
+);
+const pageGroups = computed(() => {
+  const start = (currentPage.value - 1) * PAGE_SIZE;
+  return filteredGroups.value.slice(start, start + PAGE_SIZE);
+});
+const hasActiveFilters = computed(
+  () => Boolean(searchQuery.value.trim()) || statusFilter.value !== 'all',
+);
+
+watch([searchQuery, statusFilter], () => {
+  currentPage.value = 1;
+});
+watch(totalPages, (pages) => {
+  if (currentPage.value > pages) currentPage.value = pages;
+});
 
 async function load() {
   loading.value = true;
+  currentPage.value = 1;
   errorMessage.value = '';
   try {
     await admin.fetchGroups();
@@ -40,6 +77,12 @@ function closeDetails() {
   detailsError.value = '';
 }
 
+function resetFilters() {
+  searchQuery.value = '';
+  statusFilter.value = 'all';
+  currentPage.value = 1;
+}
+
 onMounted(load);
 </script>
 
@@ -59,32 +102,84 @@ onMounted(load);
     <p v-if="errorMessage" class="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">
       {{ errorMessage }}
     </p>
+    <section
+      v-if="!loading"
+      class="panel mb-5 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-[minmax(16rem,1fr)_12rem_auto]"
+      aria-label="Filter group wallets"
+    >
+      <label class="relative block space-y-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        Search group wallets
+        <input
+          v-model="searchQuery"
+          class="field mt-1 pr-10 normal-case tracking-normal"
+          placeholder="Search group name, owner, or invite code..."
+          type="search"
+        >
+        <button
+          v-if="searchQuery"
+          class="absolute right-3 top-7 text-xl leading-none text-slate-400 hover:text-navy"
+          aria-label="Clear search"
+          type="button"
+          @click="searchQuery = ''"
+        >
+          ×
+        </button>
+      </label>
+      <label class="block space-y-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        Status
+        <select v-model="statusFilter" class="field mt-1 normal-case tracking-normal">
+          <option value="all">All statuses</option>
+          <option value="active">Active</option>
+          <option value="archived">Archived</option>
+        </select>
+      </label>
+      <div class="flex items-end">
+        <button
+          class="btn btn-secondary w-full"
+          :disabled="!hasActiveFilters"
+          type="button"
+          @click="resetFilters"
+        >
+          Reset
+        </button>
+      </div>
+    </section>
     <p v-if="loading" class="panel p-8 text-slate-600">Loading group wallets…</p>
-    <div v-else-if="admin.groups.length" class="panel overflow-x-auto">
-      <table class="min-w-full text-left text-sm">
-        <thead class="bg-slate-50 text-xs uppercase text-slate-500">
-          <tr>
-            <th class="px-5 py-4">Wallet</th>
-            <th class="px-5 py-4">Owner</th>
-            <th class="px-5 py-4">Members</th>
-            <th class="px-5 py-4">Balance</th>
-            <th class="px-5 py-4">Status</th>
-            <th class="px-5 py-4">Details</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-slate-200">
-          <tr v-for="group in admin.groups" :key="group.id">
-            <td class="px-5 py-4 font-semibold text-navy">{{ group.name }}</td>
-            <td class="px-5 py-4 text-slate-600">{{ group.ownerName || '—' }}</td>
-            <td class="px-5 py-4 text-slate-600">{{ group.totalMembers ?? group.members.length }}</td>
-            <td class="px-5 py-4 font-semibold text-navy">{{ formatPhp(group.balance) }}</td>
-            <td class="px-5 py-4 capitalize text-slate-600">{{ group.status }}</td>
-            <td class="px-5 py-4">
-              <button class="btn btn-secondary" type="button" @click="showDetails(group.id)">Inspect wallet</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+    <div v-else-if="admin.groups.length" class="panel overflow-hidden">
+      <div v-if="pageGroups.length" class="overflow-x-auto">
+        <table class="min-w-full text-left text-sm">
+          <thead class="bg-slate-50 text-xs uppercase text-slate-500">
+            <tr>
+              <th class="px-5 py-4">Wallet</th>
+              <th class="px-5 py-4">Owner</th>
+              <th class="px-5 py-4">Members</th>
+              <th class="px-5 py-4">Balance</th>
+              <th class="px-5 py-4">Status</th>
+              <th class="px-5 py-4">Details</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200">
+            <tr v-for="group in pageGroups" :key="group.id">
+              <td class="px-5 py-4 font-semibold text-navy">{{ group.name }}</td>
+              <td class="px-5 py-4 text-slate-600">{{ group.ownerName || '—' }}</td>
+              <td class="px-5 py-4 text-slate-600">{{ group.totalMembers ?? group.members.length }}</td>
+              <td class="px-5 py-4 font-semibold text-navy">{{ formatPhp(group.balance) }}</td>
+              <td class="px-5 py-4 capitalize text-slate-600">{{ group.status }}</td>
+              <td class="px-5 py-4">
+                <button class="btn btn-secondary" type="button" @click="showDetails(group.id)">Inspect wallet</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-else class="p-8 text-center text-slate-600">No wallets match the selected search and filters.</p>
+      <TablePagination
+        :current-page="currentPage"
+        :page-size="PAGE_SIZE"
+        :total-items="filteredGroups.length"
+        item-label="groups"
+        @page-change="currentPage = $event"
+      />
     </div>
     <p v-else-if="!loading" class="panel p-8 text-center text-slate-600">No group wallets found.</p>
 

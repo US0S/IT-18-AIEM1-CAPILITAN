@@ -3,15 +3,18 @@ import type { AuditLog } from '~/types/api';
 
 definePageMeta({ middleware: 'admin' });
 
+const PAGE_SIZE = 15;
 const admin = useAdminStore();
 const loading = ref(true);
 const errorMessage = ref('');
 const search = ref('');
 const actionFilter = ref('');
 const entityFilter = ref('');
+const currentPage = ref(1);
 
 async function load() {
   loading.value = true;
+  currentPage.value = 1;
   errorMessage.value = '';
   try {
     await admin.fetchAuditLogs();
@@ -48,14 +51,37 @@ const filteredLogs = computed(() => {
   return logs.value.filter((log) => {
     const matchesAction = !actionFilter.value || log.action === actionFilter.value;
     const matchesEntity = !entityFilter.value || log.entityType === entityFilter.value;
+    const actor = displayName(log);
     const matchesSearch =
       !term ||
+      actor.toLowerCase().includes(term) ||
       log.action.toLowerCase().includes(term) ||
       (log.entityType ?? '').toLowerCase().includes(term) ||
       String(log.entityId ?? '').includes(term);
     return matchesAction && matchesEntity && matchesSearch;
   });
 });
+const totalPages = computed(() =>
+  Math.max(1, Math.ceil(filteredLogs.value.length / PAGE_SIZE)),
+);
+const pageLogs = computed(() => {
+  const start = (currentPage.value - 1) * PAGE_SIZE;
+  return filteredLogs.value.slice(start, start + PAGE_SIZE);
+});
+
+watch([search, actionFilter, entityFilter], () => {
+  currentPage.value = 1;
+});
+watch(totalPages, (pages) => {
+  if (currentPage.value > pages) currentPage.value = pages;
+});
+
+function resetFilters() {
+  search.value = '';
+  actionFilter.value = '';
+  entityFilter.value = '';
+  currentPage.value = 1;
+}
 
 onMounted(load);
 </script>
@@ -73,13 +99,13 @@ onMounted(load);
       </button>
     </header>
 
-    <div class="panel mb-5 grid gap-3 p-4 sm:grid-cols-3">
+    <div class="panel mb-5 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-[minmax(16rem,1fr)_12rem_12rem_auto]">
       <label class="block space-y-1 text-xs font-semibold uppercase tracking-wide text-slate-500 sm:col-span-1">
-        Search action or entity
+        Search audit logs
         <input
           v-model="search"
           class="field mt-1 normal-case tracking-normal"
-          placeholder="e.g. CASH_IN_COMPLETED or User"
+          placeholder="Search actor, action, entity, or ID..."
           type="search"
         >
       </label>
@@ -97,14 +123,22 @@ onMounted(load);
           <option v-for="entity in entityTypes" :key="entity" :value="entity">{{ entity }}</option>
         </select>
       </label>
+      <div class="flex items-end">
+        <button class="btn btn-secondary w-full" type="button" @click="resetFilters">
+          Reset
+        </button>
+      </div>
+      <p class="text-xs text-slate-500 sm:col-span-2 lg:col-span-4" aria-live="polite">
+        Showing {{ filteredLogs.length }} matching audit logs
+      </p>
     </div>
 
     <p v-if="errorMessage" class="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">
       {{ errorMessage }}
     </p>
     <p v-if="loading" class="panel p-8 text-slate-600">Loading audit records…</p>
-    <div v-else-if="filteredLogs.length" class="panel overflow-hidden">
-      <div class="overflow-x-auto">
+    <div v-else-if="logs.length" class="panel overflow-hidden">
+      <div v-if="pageLogs.length" class="overflow-x-auto">
         <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
           <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
             <tr>
@@ -116,7 +150,7 @@ onMounted(load);
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-200">
-            <tr v-for="log in filteredLogs" :key="log.id" class="hover:bg-slate-50/70">
+            <tr v-for="log in pageLogs" :key="log.id" class="hover:bg-slate-50/70">
               <td class="whitespace-nowrap px-5 py-4 text-slate-600">
                 {{ log.createdAt ? new Date(log.createdAt).toLocaleString() : '—' }}
               </td>
@@ -136,12 +170,17 @@ onMounted(load);
           </tbody>
         </table>
       </div>
-      <p class="border-t border-slate-200 px-5 py-3 text-xs text-slate-500">
-        Showing {{ filteredLogs.length }} of {{ logs.length }} audit records.
-      </p>
+      <p v-else class="p-8 text-center text-slate-600">No audit records match the selected filters.</p>
+      <TablePagination
+        :current-page="currentPage"
+        :page-size="PAGE_SIZE"
+        :total-items="filteredLogs.length"
+        item-label="audit logs"
+        @page-change="currentPage = $event"
+      />
     </div>
     <p v-else-if="!loading" class="panel p-8 text-center text-slate-600">
-      {{ logs.length ? 'No audit records match the selected filters.' : 'No audit records are available.' }}
+      No audit records are available.
     </p>
   </section>
 </template>

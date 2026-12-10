@@ -3,6 +3,8 @@ import type { Account, ContributionDue, GroupWallet, WithdrawalRequest } from '~
 
 definePageMeta({ middleware: 'auth' });
 
+const SECTION_PAGE_SIZE = 5;
+
 interface DueMemberStatus {
   userId: number;
   status: 'PAID' | 'PENDING' | 'OVERDUE';
@@ -60,6 +62,11 @@ const group = ref<GroupWallet | null>(null);
 const requests = ref<WithdrawalRequest[]>([]);
 const kickRequests = ref<MemberKickRequest[]>([]);
 const dues = ref<DueStatus[]>([]);
+const membersCurrentPage = ref(1);
+const pendingWithdrawalsCurrentPage = ref(1);
+const resolvedWithdrawalsCurrentPage = ref(1);
+const duesCurrentPage = ref(1);
+const dueMemberPages = reactive<Record<number, number>>({});
 const loading = ref(true);
 const submitting = ref(false);
 const pageError = ref('');
@@ -102,6 +109,22 @@ const resolvedRequests = computed(() =>
     ['approved', 'rejected'].includes(request.status),
   ),
 );
+const membersPage = computed(() => {
+  const start = (membersCurrentPage.value - 1) * SECTION_PAGE_SIZE;
+  return (group.value?.members ?? []).slice(start, start + SECTION_PAGE_SIZE);
+});
+const pendingWithdrawalsPage = computed(() => {
+  const start = (pendingWithdrawalsCurrentPage.value - 1) * SECTION_PAGE_SIZE;
+  return pendingRequests.value.slice(start, start + SECTION_PAGE_SIZE);
+});
+const resolvedWithdrawalsPage = computed(() => {
+  const start = (resolvedWithdrawalsCurrentPage.value - 1) * SECTION_PAGE_SIZE;
+  return resolvedRequests.value.slice(start, start + SECTION_PAGE_SIZE);
+});
+const duesPage = computed(() => {
+  const start = (duesCurrentPage.value - 1) * SECTION_PAGE_SIZE;
+  return dues.value.slice(start, start + SECTION_PAGE_SIZE);
+});
 
 const requestForm = reactive({
   amount: '',
@@ -111,6 +134,71 @@ const dueForm = reactive({ title: '', amount: '', dueDate: '' });
 const editWalletForm = reactive({ name: '', approvalsRequired: 2 });
 const decidingId = ref<number | null>(null);
 const votingKickId = ref<number | null>(null);
+
+function sectionTotalPages(totalItems: number) {
+  return Math.max(1, Math.ceil(totalItems / SECTION_PAGE_SIZE));
+}
+
+function dueMemberPage(due: DueStatus) {
+  const currentPage = Math.min(
+    dueMemberPages[due.id] ?? 1,
+    sectionTotalPages(due.members.length),
+  );
+  const start = (currentPage - 1) * SECTION_PAGE_SIZE;
+  return due.members.slice(start, start + SECTION_PAGE_SIZE);
+}
+
+watch(
+  () => group.value?.members.length ?? 0,
+  (count) => {
+    membersCurrentPage.value = Math.min(
+      membersCurrentPage.value,
+      sectionTotalPages(count),
+    );
+  },
+);
+watch(
+  () => pendingRequests.value.length,
+  (count) => {
+    pendingWithdrawalsCurrentPage.value = Math.min(
+      pendingWithdrawalsCurrentPage.value,
+      sectionTotalPages(count),
+    );
+  },
+);
+watch(
+  () => resolvedRequests.value.length,
+  (count) => {
+    resolvedWithdrawalsCurrentPage.value = Math.min(
+      resolvedWithdrawalsCurrentPage.value,
+      sectionTotalPages(count),
+    );
+  },
+);
+watch(
+  () => dues.value.length,
+  (count) => {
+    duesCurrentPage.value = Math.min(
+      duesCurrentPage.value,
+      sectionTotalPages(count),
+    );
+  },
+);
+watch(
+  () => dues.value.map((due) => ({ id: due.id, totalMembers: due.members.length })),
+  (dueCounts) => {
+    const dueIds = new Set(dueCounts.map((due) => due.id));
+    for (const dueId of Object.keys(dueMemberPages)) {
+      if (!dueIds.has(Number(dueId))) delete dueMemberPages[Number(dueId)];
+    }
+    for (const due of dueCounts) {
+      dueMemberPages[due.id] = Math.min(
+        dueMemberPages[due.id] ?? 1,
+        sectionTotalPages(due.totalMembers),
+      );
+    }
+  },
+);
 
 async function load() {
   loading.value = true;
@@ -556,7 +644,7 @@ onMounted(load);
             {{ memberSuccess }}
           </p>
           <ul class="divide-y divide-slate-200">
-            <li v-for="member in group.members" :key="member.id" class="flex items-center justify-between gap-3 py-3 text-sm">
+            <li v-for="member in membersPage" :key="member.id" class="flex items-center justify-between gap-3 py-3 text-sm">
               <div class="flex min-w-0 items-center gap-2">
                 <button class="truncate text-left font-semibold text-navy hover:text-primary" type="button" @click="openMemberProfile(member.userId)">
                   {{ memberDisplayName(member) }}{{ member.userId === auth.user?.id ? ' (you)' : '' }}
@@ -573,6 +661,14 @@ onMounted(load);
               </button>
             </li>
           </ul>
+          <TablePagination
+            :current-page="membersCurrentPage"
+            :page-size="SECTION_PAGE_SIZE"
+            :total-items="group.members.length"
+            item-label="members"
+            :hide-when-single-page="true"
+            @page-change="membersCurrentPage = $event"
+          />
           <section v-if="kickRequests.length" class="mt-6 border-t border-slate-200 pt-5">
             <h3 class="mb-3 text-sm font-bold text-navy">Pending kick requests</h3>
             <ul class="space-y-3">
@@ -645,7 +741,7 @@ onMounted(load);
           <div class="sm:col-span-2"><button class="button-primary" :disabled="submitting" type="submit">{{ submitting ? 'Submitting…' : 'Request withdrawal' }}</button></div>
         </form>
         <div v-if="pendingRequests.length" class="space-y-4">
-          <article v-for="request in pendingRequests" :key="request.id" class="rounded-xl border border-slate-200 p-4">
+          <article v-for="request in pendingWithdrawalsPage" :key="request.id" class="rounded-xl border border-slate-200 p-4">
             <div class="flex flex-wrap justify-between gap-3">
               <div><h3 class="font-bold text-navy">Request #{{ request.id }} · {{ formatPhp(request.amount) }}</h3><p class="mt-1 text-sm text-slate-600">{{ request.purpose }}</p></div>
               <span class="text-sm font-semibold text-primary">{{ request.effectiveApprovalCount ?? request.approvals.filter((item) => item.decision === 'approved').length }} of {{ request.approvalsRequiredSnapshot }} approvals</span>
@@ -657,11 +753,19 @@ onMounted(load);
           </article>
         </div>
         <p v-else class="text-sm text-slate-600">There are no pending withdrawal requests for this group.</p>
+        <TablePagination
+          :current-page="pendingWithdrawalsCurrentPage"
+          :page-size="SECTION_PAGE_SIZE"
+          :total-items="pendingRequests.length"
+          item-label="requests"
+          :hide-when-single-page="true"
+          @page-change="pendingWithdrawalsCurrentPage = $event"
+        />
         <div class="mt-6 border-t border-slate-200 pt-5">
           <h3 class="mb-3 text-lg font-bold text-navy">Resolved Withdrawal History</h3>
           <div v-if="resolvedRequests.length" class="space-y-3">
             <article
-              v-for="request in resolvedRequests"
+              v-for="request in resolvedWithdrawalsPage"
               :key="request.id"
               class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-slate-200 p-4"
             >
@@ -678,6 +782,14 @@ onMounted(load);
             </article>
           </div>
           <p v-else class="text-sm text-slate-600">There is no resolved withdrawal history for this group.</p>
+          <TablePagination
+            :current-page="resolvedWithdrawalsCurrentPage"
+            :page-size="SECTION_PAGE_SIZE"
+            :total-items="resolvedRequests.length"
+            item-label="requests"
+            :hide-when-single-page="true"
+            @page-change="resolvedWithdrawalsCurrentPage = $event"
+          />
         </div>
       </section>
 
@@ -693,18 +805,34 @@ onMounted(load);
         </form>
         <p v-else-if="!isMember" class="text-sm text-slate-600">Only group members can view or pay mandatory contributions.</p>
         <div v-if="dues.length" class="space-y-5">
-          <article v-for="due in dues" :key="due.id" class="overflow-x-auto rounded-xl border border-slate-200 p-4">
+          <article v-for="due in duesPage" :key="due.id" class="overflow-x-auto rounded-xl border border-slate-200 p-4">
             <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div><h3 class="font-bold text-navy">{{ due.title }}</h3><p class="text-sm text-slate-600">{{ formatPhp(due.amount) }} · Due {{ new Date(due.dueDate).toLocaleDateString() }}</p></div>
               <button v-if="isMember && statusFor(due, auth.user?.id) !== 'PAID'" class="btn" :disabled="submitting" type="button" @click="payDue(due.id)">Pay from personal balance</button>
             </div>
             <table class="min-w-full text-left text-sm">
               <thead class="text-xs uppercase text-slate-500"><tr><th class="py-2 pr-4">Member</th><th class="py-2">Status</th></tr></thead>
-              <tbody class="divide-y divide-slate-100"><tr v-for="member in due.members" :key="member.userId"><td class="py-2 pr-4 text-navy">{{ memberDisplayNameById(member.userId) }}{{ member.userId === auth.user?.id ? ' (you)' : '' }}</td><td class="py-2 font-semibold" :class="member.status === 'PAID' ? 'text-green-700' : member.status === 'OVERDUE' ? 'text-red-700' : 'text-amber-700'">{{ member.status }}</td></tr></tbody>
+              <tbody class="divide-y divide-slate-100"><tr v-for="member in dueMemberPage(due)" :key="member.userId"><td class="py-2 pr-4 text-navy">{{ memberDisplayNameById(member.userId) }}{{ member.userId === auth.user?.id ? ' (you)' : '' }}</td><td class="py-2 font-semibold" :class="member.status === 'PAID' ? 'text-green-700' : member.status === 'OVERDUE' ? 'text-red-700' : 'text-amber-700'">{{ member.status }}</td></tr></tbody>
             </table>
+            <TablePagination
+              :current-page="dueMemberPages[due.id] ?? 1"
+              :page-size="SECTION_PAGE_SIZE"
+              :total-items="due.members.length"
+              item-label="members"
+              :hide-when-single-page="true"
+              @page-change="dueMemberPages[due.id] = $event"
+            />
           </article>
         </div>
         <p v-else class="text-sm text-slate-600">No mandatory contributions have been set for this group.</p>
+        <TablePagination
+          :current-page="duesCurrentPage"
+          :page-size="SECTION_PAGE_SIZE"
+          :total-items="dues.length"
+          item-label="contributions"
+          :hide-when-single-page="true"
+          @page-change="duesCurrentPage = $event"
+        />
       </section>
     </template>
     <div v-if="selectedMember" class="fixed inset-0 z-[200] flex items-center justify-center bg-slate-950/50 p-4" role="presentation" @click.self="selectedMember = null">

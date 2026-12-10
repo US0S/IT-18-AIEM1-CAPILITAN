@@ -6,7 +6,14 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { AuthenticatedUser } from '../auth/auth.types';
+import {
+  hasListQuery,
+  listPage,
+  normalizeListQuery,
+  type ListQuery,
+} from '../common/list-query';
 import { PrismaService } from '../prisma/prisma.service';
+import { Prisma } from '../generated/prisma/client';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
 import type {
   TransactionDetailDto,
@@ -74,28 +81,22 @@ export class TransactionsService {
     });
   }
 
-  findAll(requester: AuthenticatedUser) {
+  async findAll(requester: AuthenticatedUser, query: ListQuery = {}) {
     const isAdmin = requester.role.toLowerCase() === 'admin';
-    return this.prisma.transaction.findMany({
-      where:
-        isAdmin
-          ? undefined
-          : {
-              OR: [
-                {
-                  group: {
-                    members: { some: { userId: requester.id } },
-                  },
-                },
-                { account: { userId: requester.id } },
-                {
-                  groupId: null,
-                  vault: { userId: requester.id },
-                },
-              ],
-            },
-      ...(isAdmin && {
-        include: {
+    const accessFilter: Prisma.TransactionWhereInput | undefined = isAdmin
+      ? undefined
+      : {
+          OR: [
+            { group: { members: { some: { userId: requester.id } } } },
+            { account: { userId: requester.id } },
+            { groupId: null, vault: { userId: requester.id } },
+          ],
+        };
+    const include = {
+      withdrawalRequest: { select: { purpose: true } },
+      contribution: { select: { title: true } },
+      ...(isAdmin
+        ? {
           account: {
             select: {
               user: {
@@ -109,13 +110,84 @@ export class TransactionsService {
               },
             },
           },
-          group: {
-            select: { id: true, name: true },
-          },
-        },
+          group: { select: { id: true, name: true } },
+        }
+        : {}),
+    };
+
+    if (!hasListQuery(query)) {
+      return this.prisma.transaction.findMany({
+        where: accessFilter,
+        include,
+        orderBy: { createdAt: 'desc' },
+      });
+    }
+
+    const { page, limit, skip, search } = normalizeListQuery(query);
+    const clauses: Prisma.TransactionWhereInput[] = [];
+    if (accessFilter) clauses.push(accessFilter);
+    if (query.type?.trim()) {
+      clauses.push({
+        type: { contains: query.type.trim(), mode: 'insensitive' },
+      });
+    }
+    if (query.status?.trim()) {
+      const status = query.status.trim().toUpperCase();
+      const statusFilters: Record<string, Prisma.TransactionWhereInput[]> = {
+        COMPLETED: [
+          { paymentStatus: 'COMPLETED' },
+          { paymentStatus: null, status: 'success' },
+        ],
+        PENDING: [
+          { paymentStatus: 'PENDING' },
+          { paymentStatus: null, status: 'pending' },
+        ],
+        FAILED: [
+          { paymentStatus: 'FAILED' },
+          { paymentStatus: 'REVERSED' },
+          { paymentStatus: null, status: 'failed' },
+        ],
+      };
+      const statusClause = statusFilters[status] ?? [];
+      if (statusClause.length === 0) {
+        throw new BadRequestException('status must be COMPLETED, PENDING, or FAILED');
+      }
+      clauses.push({ OR: statusClause });
+    }
+    if (query.scope?.trim()) {
+      const scope = query.scope.trim().toUpperCase();
+      if (scope === 'PERSONAL') clauses.push({ groupId: null });
+      else if (scope === 'GROUP') clauses.push({ groupId: { not: null } });
+      else throw new BadRequestException('scope must be PERSONAL or GROUP');
+    }
+    if (search) {
+      const searchConditions: Prisma.TransactionWhereInput[] = [
+        { type: { contains: search, mode: 'insensitive' } },
+        { referenceNo: { contains: search, mode: 'insensitive' } },
+        { withdrawalRequest: { purpose: { contains: search, mode: 'insensitive' } } },
+        { contribution: { title: { contains: search, mode: 'insensitive' } } },
+        { group: { name: { contains: search, mode: 'insensitive' } } },
+        { account: { user: { fullName: { contains: search, mode: 'insensitive' } } } },
+        { account: { user: { nickname: { contains: search, mode: 'insensitive' } } } },
+      ];
+      const amount = Number(search);
+      if (Number.isFinite(amount)) searchConditions.push({ amount });
+      clauses.push({ OR: searchConditions });
+    }
+    const where: Prisma.TransactionWhereInput = clauses.length
+      ? { AND: clauses }
+      : {};
+    const [items, total] = await Promise.all([
+      this.prisma.transaction.findMany({
+        where,
+        include,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
       }),
-      orderBy: { createdAt: 'desc' },
-    });
+      this.prisma.transaction.count({ where }),
+    ]);
+    return listPage(items, total, page, limit);
   }
 
   async findOne(id: number, requester: AuthenticatedUser) {

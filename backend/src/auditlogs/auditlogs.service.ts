@@ -6,6 +6,13 @@ import {
 import { AuthenticatedUser } from '../auth/auth.types';
 import { appendAuditEntry, auditEntryHash } from './audit-chain';
 import { PrismaService } from '../prisma/prisma.service';
+import { Prisma } from '../generated/prisma/client';
+import {
+  hasListQuery,
+  listPage,
+  normalizeListQuery,
+  type ListQuery,
+} from '../common/list-query';
 import { CreateAuditlogDto } from './dto/create-auditlog.dto';
 import { UpdateAuditlogDto } from './dto/update-auditlog.dto';
 
@@ -25,29 +32,72 @@ export class AuditlogsService {
     );
   }
 
-  findAll() {
-    return this.prisma.auditLog.findMany({
-      select: {
-        id: true,
-        userId: true,
-        action: true,
-        entityType: true,
-        entityId: true,
-        hash: true,
-        createdAt: true,
-        user: {
-          select: {
-            id: true,
-            fullName: true,
-            firstName: true,
-            lastName: true,
-            nickname: true,
-            role: true,
-          },
+  async findAll(query: ListQuery = {}) {
+    const select = {
+      id: true,
+      userId: true,
+      action: true,
+      entityType: true,
+      entityId: true,
+      hash: true,
+      createdAt: true,
+      user: {
+        select: {
+          id: true,
+          fullName: true,
+          firstName: true,
+          lastName: true,
+          nickname: true,
+          role: true,
         },
       },
-      orderBy: { createdAt: 'desc' },
-    });
+    } as const;
+    if (!hasListQuery(query)) {
+      return this.prisma.auditLog.findMany({
+        select,
+        orderBy: { createdAt: 'desc' },
+      });
+    }
+
+    const { page, limit, skip, search } = normalizeListQuery(query);
+    const clauses: Prisma.AuditLogWhereInput[] = [];
+    if (query.action?.trim()) {
+      clauses.push({
+        action: { contains: query.action.trim(), mode: 'insensitive' },
+      });
+    }
+    if (query.entityType?.trim()) {
+      clauses.push({
+        entityType: { equals: query.entityType.trim(), mode: 'insensitive' },
+      });
+    }
+    if (search) {
+      const searchConditions: Prisma.AuditLogWhereInput[] = [
+        { action: { contains: search, mode: 'insensitive' } },
+        { entityType: { contains: search, mode: 'insensitive' } },
+        { user: { fullName: { contains: search, mode: 'insensitive' } } },
+        { user: { firstName: { contains: search, mode: 'insensitive' } } },
+        { user: { lastName: { contains: search, mode: 'insensitive' } } },
+        { user: { nickname: { contains: search, mode: 'insensitive' } } },
+      ];
+      const entityId = Number(search);
+      if (Number.isSafeInteger(entityId)) searchConditions.push({ entityId });
+      clauses.push({ OR: searchConditions });
+    }
+    const where: Prisma.AuditLogWhereInput = clauses.length
+      ? { AND: clauses }
+      : {};
+    const [items, total] = await Promise.all([
+      this.prisma.auditLog.findMany({
+        where,
+        select,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.auditLog.count({ where }),
+    ]);
+    return listPage(items, total, page, limit);
   }
 
   async findOne(id: number) {

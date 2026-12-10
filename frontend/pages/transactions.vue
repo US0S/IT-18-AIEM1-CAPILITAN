@@ -3,6 +3,7 @@ import type { LedgerTransaction, TransactionDetail } from '~/types/api';
 
 definePageMeta({ middleware: 'auth' });
 
+const PAGE_SIZE = 15;
 const store = useTransactionsStore();
 const accountsStore = useAccountsStore();
 const auth = useAuthStore();
@@ -17,6 +18,7 @@ const copyError = ref('');
 const searchQuery = ref('');
 const typeFilter = ref('all');
 const statusFilter = ref<'all' | 'COMPLETED' | 'PENDING' | 'FAILED'>('all');
+const currentPage = ref(1);
 let requestSequence = 0;
 
 const transactionTypes = computed(() =>
@@ -41,6 +43,8 @@ const filteredTransactions = computed(() => {
       transaction.referenceNo,
       transaction.createdAt ? new Date(transaction.createdAt).toLocaleString() : '',
       transaction.group?.name,
+      transaction.withdrawalRequest?.purpose,
+      transaction.contribution?.title,
       user?.fullName,
       user?.firstName,
       user?.lastName,
@@ -51,13 +55,28 @@ const filteredTransactions = computed(() => {
     return matchesType && matchesStatus && (!term || searchText.includes(term));
   });
 });
+const totalPages = computed(() =>
+  Math.max(1, Math.ceil(filteredTransactions.value.length / PAGE_SIZE)),
+);
+const pageTransactions = computed(() => {
+  const start = (currentPage.value - 1) * PAGE_SIZE;
+  return filteredTransactions.value.slice(start, start + PAGE_SIZE);
+});
 
 const hasActiveFilters = computed(
   () => Boolean(searchQuery.value.trim()) || typeFilter.value !== 'all' || statusFilter.value !== 'all',
 );
 
+watch([searchQuery, typeFilter, statusFilter], () => {
+  currentPage.value = 1;
+});
+watch(totalPages, (pages) => {
+  if (currentPage.value > pages) currentPage.value = pages;
+});
+
 async function load() {
   loading.value = true;
+  currentPage.value = 1;
   errorMessage.value = '';
   try {
     if (auth.user?.role.toLowerCase() !== 'admin') {
@@ -234,7 +253,7 @@ onBeforeUnmount(() => {
       </p>
     </section>
     <p v-if="loading" class="panel p-8 text-slate-600">Loading ledger transactions…</p>
-    <div v-else-if="filteredTransactions.length" class="panel overflow-hidden">
+    <div v-else-if="pageTransactions.length" class="panel overflow-hidden">
       <div class="overflow-x-auto">
         <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
           <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -249,7 +268,7 @@ onBeforeUnmount(() => {
           </thead>
           <tbody class="divide-y divide-slate-200">
             <tr
-              v-for="transaction in filteredTransactions"
+              v-for="transaction in pageTransactions"
               :key="transaction.id"
               class="cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary"
               tabindex="0"
@@ -280,6 +299,13 @@ onBeforeUnmount(() => {
           </tbody>
         </table>
       </div>
+      <TablePagination
+        :current-page="currentPage"
+        :page-size="PAGE_SIZE"
+        :total-items="filteredTransactions.length"
+        item-label="transactions"
+        @page-change="currentPage = $event"
+      />
     </div>
     <div v-else class="panel p-8 text-center text-slate-600">
       <p>{{ store.transactions.length ? 'No transactions match these filters.' : 'No transactions are available yet.' }}</p>

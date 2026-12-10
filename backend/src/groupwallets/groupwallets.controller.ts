@@ -8,6 +8,7 @@ import {
   Delete,
   Req,
   ParseIntPipe,
+  Query,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { AuthenticatedUser } from '../auth/auth.types';
@@ -15,6 +16,7 @@ import { Roles } from '../auth/roles.decorator';
 import { GroupwalletsService } from './groupwallets.service';
 import { CreateGroupwalletDto } from './dto/create-groupwallet.dto';
 import { UpdateGroupwalletDto } from './dto/update-groupwallet.dto';
+import type { ListQuery } from '../common/list-query';
 
 @Controller('groupwallets')
 export class GroupwalletsController {
@@ -26,8 +28,11 @@ export class GroupwalletsController {
   }
 
   @Get()
-  findAll(@Req() request: Request & { user: AuthenticatedUser }) {
-    return this.groupwalletsService.findAll(request.user);
+  findAll(
+    @Req() request: Request & { user: AuthenticatedUser },
+    @Query() query: ListQuery,
+  ) {
+    return this.groupwalletsService.findAll(request.user, query);
   }
 
   @Get(':id')

@@ -69,6 +69,8 @@ export interface LedgerTransaction {
   withdrawalRequestId?: number | null;
   referenceNo?: string | null;
   createdAt?: string;
+  withdrawalRequest?: { purpose: string } | null;
+  contribution?: { title: string } | null;
   account?: {
     user?: {
       fullName?: string;
