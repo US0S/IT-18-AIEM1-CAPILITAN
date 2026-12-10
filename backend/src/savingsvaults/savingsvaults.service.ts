@@ -14,6 +14,7 @@ import { AccrueInterestDto } from './dto/accrue-interest.dto';
 import { CreateSavingsvaultDto } from './dto/create-savingsvault.dto';
 
 export const STANDARD_SAVINGS_APY = 0.0625;
+export const MAX_ACTIVE_VAULTS_PER_USER = 3;
 const MILLIS_PER_DAY = 24 * 60 * 60 * 1000;
 
 @Injectable()
@@ -22,13 +23,25 @@ export class SavingsvaultsService {
 
   create(input: CreateSavingsvaultDto, requester: AuthenticatedUser) {
     this.assertNonAdmin(requester);
-    return this.prisma.savingsVault.create({
-      data: {
-        name: input.name.trim(),
-        userId: requester.id,
-        interestRate: new Prisma.Decimal(STANDARD_SAVINGS_APY),
-        lastAccruedAt: new Date(),
-      },
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${requester.id} FOR UPDATE`;
+      const activeVaultCount = await tx.savingsVault.count({
+        where: { userId: requester.id, status: 'active' },
+      });
+      if (activeVaultCount >= MAX_ACTIVE_VAULTS_PER_USER) {
+        throw new BadRequestException(
+          'You have reached the maximum limit of 3 active savings vaults. Close an existing zero-balance vault before creating a new one.',
+        );
+      }
+
+      return tx.savingsVault.create({
+        data: {
+          name: input.name.trim(),
+          userId: requester.id,
+          interestRate: new Prisma.Decimal(STANDARD_SAVINGS_APY),
+          lastAccruedAt: new Date(),
+        },
+      });
     });
   }
 

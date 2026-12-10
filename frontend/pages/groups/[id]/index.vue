@@ -25,12 +25,40 @@ interface PublicMemberProfile {
   groupRole: string;
 }
 
+interface MemberKickRequest {
+  id: number;
+  groupId: number;
+  targetUserId: number;
+  initiatedBy: number;
+  reason: string | null;
+  approvalsRequired: number;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
+  targetUser: {
+    id: number;
+    firstName: string | null;
+    lastName: string | null;
+    fullName: string;
+    nickname: string | null;
+  };
+  initiator: {
+    id: number;
+    firstName: string | null;
+    lastName: string | null;
+    fullName: string;
+    nickname: string | null;
+  };
+  approvals: Array<{ voterId: number; decision: 'APPROVE' | 'REJECT' }>;
+  approvalCount: number;
+  currentUserVoted: boolean;
+}
+
 const route = useRoute();
 const auth = useAuthStore();
 const api = useApi();
 const accounts = useAccountsStore();
 const group = ref<GroupWallet | null>(null);
 const requests = ref<WithdrawalRequest[]>([]);
+const kickRequests = ref<MemberKickRequest[]>([]);
 const dues = ref<DueStatus[]>([]);
 const loading = ref(true);
 const submitting = ref(false);
@@ -42,15 +70,23 @@ const duesSuccess = ref('');
 const withdrawalError = ref('');
 const withdrawalSuccess = ref('');
 const memberProfileError = ref('');
+const memberError = ref('');
+const memberSuccess = ref('');
+const inviteCodeCopied = ref(false);
+const inviteCodeCopyError = ref('');
+const editWalletOpen = ref(false);
+const editWalletSaving = ref(false);
+const editWalletError = ref('');
+const editWalletSuccess = ref('');
+const kickTarget = ref<NonNullable<GroupWallet['members'][number]> | null>(null);
+const kickReason = ref('');
+const kickSubmitting = ref(false);
 const groupId = computed(() => Number(route.params.id));
 const walletAmount = ref('');
 const selectedMember = ref<PublicMemberProfile | null>(null);
 const memberProfileLoading = ref(false);
 const isOwner = computed(() =>
-  Boolean(group.value && auth.user && (
-    group.value.ownerId === auth.user.id
-    || group.value.members.some((member) => member.userId === auth.user?.id && member.role.toLowerCase() === 'owner')
-  )),
+  Boolean(group.value && auth.user && group.value.ownerId === auth.user.id),
 );
 const isMember = computed(() =>
   Boolean(
@@ -61,13 +97,20 @@ const isMember = computed(() =>
   ),
 );
 const pendingRequests = computed(() => requests.value.filter((request) => request.status === 'pending'));
+const resolvedRequests = computed(() =>
+  requests.value.filter((request) =>
+    ['approved', 'rejected'].includes(request.status),
+  ),
+);
 
 const requestForm = reactive({
   amount: '',
   purpose: '',
 });
 const dueForm = reactive({ title: '', amount: '', dueDate: '' });
+const editWalletForm = reactive({ name: '', approvalsRequired: 2 });
 const decidingId = ref<number | null>(null);
+const votingKickId = ref<number | null>(null);
 
 async function load() {
   loading.value = true;
@@ -84,10 +127,13 @@ async function load() {
   }
   if (!group.value) return;
 
-  const [accountResult, withdrawalResult, dueResult] = await Promise.allSettled([
+  const [accountResult, withdrawalResult, dueResult, kickResult] = await Promise.allSettled([
     accounts.fetchAccounts(),
     api<WithdrawalRequest[]>(`/withdrawalrequests?groupId=${groupId.value}`),
     api<{ dues: DueStatus[] }>(`/contributiondues/${groupId.value}/status`),
+    isMember.value
+      ? api<MemberKickRequest[]>(`/groupmembers/${groupId.value}/kick-requests`)
+      : Promise.resolve([] as MemberKickRequest[]),
   ]);
   if (accountResult.status === 'fulfilled') {
     contributeError.value = accountResult.value.some((account) => account.status === 'active')
@@ -113,6 +159,14 @@ async function load() {
     duesError.value = dueResult.reason instanceof Error
       ? dueResult.reason.message
       : 'Could not load mandatory contributions.';
+  }
+  if (kickResult.status === 'fulfilled') {
+    kickRequests.value = kickResult.value;
+    memberError.value = '';
+  } else {
+    memberError.value = kickResult.reason instanceof Error
+      ? kickResult.reason.message
+      : 'Could not load member kick requests.';
   }
 }
 
@@ -179,8 +233,15 @@ async function decide(requestId: number, decision: 'approved' | 'rejected') {
       method: 'POST',
       body: { requestId, approverId: auth.user.id, decision },
     });
-    withdrawalSuccess.value = `Withdrawal ${decision}.`;
     await load();
+    const updatedRequest = requests.value.find((request) => request.id === requestId);
+    if (updatedRequest?.status === 'approved') {
+      withdrawalSuccess.value = `Withdrawal approved and settled! ${formatPhp(updatedRequest.amount)} has been credited to the requester's personal NexusBank account.`;
+    } else if (updatedRequest?.status === 'rejected') {
+      withdrawalSuccess.value = 'Withdrawal rejected.';
+    } else {
+      withdrawalSuccess.value = 'Your withdrawal decision was recorded.';
+    }
   } catch (error) {
     withdrawalError.value = error instanceof Error ? error.message : 'Could not record your decision.';
   } finally {
@@ -272,6 +333,145 @@ async function openMemberProfile(userId: number) {
   }
 }
 
+async function copyInviteCode() {
+  if (!group.value) return;
+  inviteCodeCopied.value = false;
+  inviteCodeCopyError.value = '';
+  try {
+    await navigator.clipboard.writeText(group.value.inviteCode);
+    inviteCodeCopied.value = true;
+  } catch {
+    inviteCodeCopyError.value = 'Could not copy the invitation code. Please copy it manually.';
+  }
+}
+
+function openWalletEditor() {
+  if (!group.value || !isOwner.value) return;
+  editWalletForm.name = group.value.name;
+  editWalletForm.approvalsRequired =
+    group.value.configuredApprovalsRequired ?? group.value.approvalsRequired;
+  editWalletError.value = '';
+  editWalletSuccess.value = '';
+  editWalletOpen.value = true;
+}
+
+async function saveWalletSettings() {
+  if (!group.value || !isOwner.value) return;
+  editWalletSaving.value = true;
+  editWalletError.value = '';
+  editWalletSuccess.value = '';
+  try {
+    group.value = await api<GroupWallet>(`/groupwallets/${groupId.value}`, {
+      method: 'PATCH',
+      body: {
+        name: editWalletForm.name.trim(),
+        approvalsRequired: editWalletForm.approvalsRequired,
+      },
+    });
+    editWalletOpen.value = false;
+    editWalletSuccess.value = 'Group wallet settings updated.';
+  } catch (error) {
+    editWalletError.value = error instanceof Error
+      ? error.message
+      : 'Could not update group wallet settings.';
+  } finally {
+    editWalletSaving.value = false;
+  }
+}
+
+function beginKick(member: NonNullable<GroupWallet['members'][number]>) {
+  if (!isOwner.value || member.userId === group.value?.ownerId) return;
+  kickTarget.value = member;
+  kickReason.value = '';
+  memberError.value = '';
+}
+
+async function submitKickRequest() {
+  if (!group.value || !kickTarget.value || !isOwner.value) return;
+  kickSubmitting.value = true;
+  memberError.value = '';
+  memberSuccess.value = '';
+  try {
+    await api<MemberKickRequest>(
+      `/groupmembers/${groupId.value}/kick-requests`,
+      {
+        method: 'POST',
+        body: {
+          targetUserId: kickTarget.value.userId,
+          ...(kickReason.value.trim() && { reason: kickReason.value.trim() }),
+        },
+      },
+    );
+    const targetName = memberDisplayName(kickTarget.value);
+    kickTarget.value = null;
+    kickReason.value = '';
+    memberSuccess.value = `A kick request for ${targetName} is pending member approval.`;
+    await load();
+  } catch (error) {
+    memberError.value = error instanceof Error
+      ? error.message
+      : 'Could not create the member kick request.';
+  } finally {
+    kickSubmitting.value = false;
+  }
+}
+
+async function voteOnKickRequest(
+  requestId: number,
+  decision: 'APPROVE' | 'REJECT',
+) {
+  votingKickId.value = requestId;
+  memberError.value = '';
+  memberSuccess.value = '';
+  try {
+    const result = await api<MemberKickRequest>(
+      `/groupmembers/kick-requests/${requestId}/vote`,
+      { method: 'POST', body: { decision } },
+    );
+    memberSuccess.value = result.status === 'APPROVED'
+      ? `${kickUserName(result.targetUser)} was removed from the group.`
+      : result.status === 'REJECTED'
+        ? 'The kick request was rejected.'
+        : `Your ${decision.toLowerCase()} vote was recorded.`;
+    await load();
+  } catch (error) {
+    memberError.value = error instanceof Error
+      ? error.message
+      : 'Could not record your kick request vote.';
+  } finally {
+    votingKickId.value = null;
+  }
+}
+
+async function cancelKickRequest(requestId: number) {
+  memberError.value = '';
+  memberSuccess.value = '';
+  try {
+    await api(`/groupmembers/kick-requests/${requestId}`, {
+      method: 'DELETE',
+    });
+    memberSuccess.value = 'Kick request cancelled.';
+    await load();
+  } catch (error) {
+    memberError.value = error instanceof Error
+      ? error.message
+      : 'Could not cancel the kick request.';
+  }
+}
+
+function kickMemberName(request: MemberKickRequest) {
+  return kickUserName(request.targetUser);
+}
+
+function kickUserName(user: MemberKickRequest['targetUser']) {
+  return user.nickname
+    || [user.firstName, user.lastName]
+      .filter(Boolean)
+      .join(' ')
+    || user.fullName
+    || `Member #${user.id}`;
+}
+
 onMounted(load);
 </script>
 
@@ -283,9 +483,55 @@ onMounted(load);
     <template v-else-if="group">
       <header class="mb-7">
         <p class="mb-2 text-xs font-bold uppercase tracking-[0.2em] text-primary">Group wallet</p>
-        <h1 class="text-3xl font-bold text-navy sm:text-4xl">{{ group.name }}</h1>
-        <p class="mt-2 text-sm text-slate-600">Invite code: {{ group.inviteCode }}</p>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <h1 class="text-3xl font-bold text-navy sm:text-4xl">{{ group.name }}</h1>
+          <button v-if="isOwner" class="btn" type="button" @click="openWalletEditor">
+            Edit wallet
+          </button>
+        </div>
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          <span class="rounded-full bg-primary-soft px-3 py-1.5 font-mono text-sm font-semibold text-primary">
+            Invitation code: {{ group.inviteCode }}
+          </span>
+          <button class="btn" type="button" @click="copyInviteCode">
+            {{ inviteCodeCopied ? 'Copied!' : 'Copy code' }}
+          </button>
+        </div>
+        <p v-if="inviteCodeCopyError" class="mt-2 text-sm text-red-700" role="alert">{{ inviteCodeCopyError }}</p>
+        <p v-else-if="inviteCodeCopied" class="mt-2 text-sm text-green-700" role="status">Invitation code copied.</p>
       </header>
+      <p v-if="editWalletSuccess" class="mb-4 rounded-lg bg-green-50 p-3 text-sm text-green-800" role="status">
+        {{ editWalletSuccess }}
+      </p>
+      <form v-if="editWalletOpen && isOwner" class="panel mb-6 space-y-4 p-6" @submit.prevent="saveWalletSettings">
+        <div>
+          <h2 class="text-lg font-bold text-navy">Edit group wallet</h2>
+          <p class="mt-1 text-sm text-slate-600">
+            Runtime approvals automatically cap at the number of eligible members (total members minus one).
+          </p>
+        </div>
+        <p v-if="editWalletError" class="rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">
+          {{ editWalletError }}
+        </p>
+        <div class="grid gap-4 sm:grid-cols-2">
+          <label class="block space-y-2 text-sm font-semibold text-navy">
+            Group name
+            <input v-model.trim="editWalletForm.name" class="field" minlength="2" maxlength="100" required>
+          </label>
+          <label class="block space-y-2 text-sm font-semibold text-navy">
+            Configured approvals
+            <input v-model.number="editWalletForm.approvalsRequired" class="field" min="1" step="1" type="number" required>
+          </label>
+        </div>
+        <div class="flex gap-2">
+          <button class="button-primary" :disabled="editWalletSaving" type="submit">
+            {{ editWalletSaving ? 'Saving…' : 'Save changes' }}
+          </button>
+          <button class="btn btn-secondary" :disabled="editWalletSaving" type="button" @click="editWalletOpen = false">
+            Cancel
+          </button>
+        </div>
+      </form>
       <div class="mb-7 grid gap-4 sm:grid-cols-3">
         <article class="panel p-5"><p class="text-sm text-slate-600">Balance</p><p class="mt-1 text-2xl font-bold text-navy">{{ formatPhp(group.balance) }}</p></article>
         <article class="panel p-5"><p class="text-sm text-slate-600">Members</p><p class="mt-1 text-2xl font-bold text-navy">{{ group.members.length }}</p></article>
@@ -303,14 +549,86 @@ onMounted(load);
 
         <section class="panel p-6">
           <h2 class="mb-4 text-lg font-bold text-navy">Members</h2>
+          <p v-if="memberError" class="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">
+            {{ memberError }}
+          </p>
+          <p v-if="memberSuccess" class="mb-4 rounded-lg bg-green-50 p-3 text-sm text-green-800" role="status">
+            {{ memberSuccess }}
+          </p>
           <ul class="divide-y divide-slate-200">
             <li v-for="member in group.members" :key="member.id" class="flex items-center justify-between gap-3 py-3 text-sm">
-              <button class="text-left font-semibold text-navy hover:text-primary" type="button" @click="openMemberProfile(member.userId)">
-                {{ memberDisplayName(member) }}{{ member.userId === auth.user?.id ? ' (you)' : '' }}
+              <div class="flex min-w-0 items-center gap-2">
+                <button class="truncate text-left font-semibold text-navy hover:text-primary" type="button" @click="openMemberProfile(member.userId)">
+                  {{ memberDisplayName(member) }}{{ member.userId === auth.user?.id ? ' (you)' : '' }}
+                </button>
+                <span class="shrink-0 rounded-full bg-primary-soft px-3 py-1 font-semibold capitalize text-primary">{{ member.role }}</span>
+              </div>
+              <button
+                v-if="isOwner && member.userId !== group.ownerId && member.role.toLowerCase() !== 'owner'"
+                class="rounded-lg border border-red-200 px-3 py-1.5 font-semibold text-red-700 transition hover:bg-red-50"
+                type="button"
+                @click.stop="beginKick(member)"
+              >
+                Kick
               </button>
-              <span class="rounded-full bg-primary-soft px-3 py-1 font-semibold capitalize text-primary">{{ member.role }}</span>
             </li>
           </ul>
+          <section v-if="kickRequests.length" class="mt-6 border-t border-slate-200 pt-5">
+            <h3 class="mb-3 text-sm font-bold text-navy">Pending kick requests</h3>
+            <ul class="space-y-3">
+              <li v-for="request in kickRequests" :key="request.id" class="rounded-xl border border-slate-200 p-4">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p class="font-semibold text-navy">
+                      Kick {{ kickMemberName(request) }} · {{ request.approvalCount }} of {{ request.approvalsRequired }} approvals
+                    </p>
+                    <p class="mt-1 text-xs text-slate-600">
+                      Initiated by {{ request.initiator.nickname || request.initiator.fullName }}
+                    </p>
+                    <p v-if="request.reason" class="mt-2 text-sm text-slate-600">{{ request.reason }}</p>
+                  </div>
+                  <button
+                    v-if="isOwner"
+                    class="text-sm font-semibold text-red-700 hover:underline"
+                    type="button"
+                    @click="cancelKickRequest(request.id)"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <div
+                  v-if="isMember && auth.user?.id !== request.targetUserId && !request.currentUserVoted"
+                  class="mt-3 flex gap-2"
+                >
+                  <button
+                    class="btn"
+                    :disabled="votingKickId === request.id"
+                    type="button"
+                    @click="voteOnKickRequest(request.id, 'APPROVE')"
+                  >
+                    Approve
+                  </button>
+                  <button
+                    class="btn btn-secondary"
+                    :disabled="votingKickId === request.id"
+                    type="button"
+                    @click="voteOnKickRequest(request.id, 'REJECT')"
+                  >
+                    Reject
+                  </button>
+                </div>
+                <p v-else-if="request.currentUserVoted" class="mt-3 text-xs text-slate-500">
+                  Your vote has been recorded.
+                </p>
+                <p v-else-if="auth.user?.id === request.targetUserId" class="mt-3 text-xs text-slate-500">
+                  You cannot vote on a request to remove yourself.
+                </p>
+              </li>
+            </ul>
+          </section>
+          <p v-else-if="isMember" class="mt-5 border-t border-slate-200 pt-4 text-sm text-slate-600">
+            There are no pending kick requests.
+          </p>
           <p v-if="memberProfileLoading" class="mt-3 text-sm text-slate-600" role="status">Loading member profile…</p>
           <p v-if="memberProfileError" class="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">{{ memberProfileError }}</p>
         </section>
@@ -330,7 +648,7 @@ onMounted(load);
           <article v-for="request in pendingRequests" :key="request.id" class="rounded-xl border border-slate-200 p-4">
             <div class="flex flex-wrap justify-between gap-3">
               <div><h3 class="font-bold text-navy">Request #{{ request.id }} · {{ formatPhp(request.amount) }}</h3><p class="mt-1 text-sm text-slate-600">{{ request.purpose }}</p></div>
-              <span class="text-sm font-semibold text-primary">{{ request.approvals.filter((item) => item.decision === 'approved').length }} of {{ request.approvalsRequiredSnapshot }} approvals</span>
+              <span class="text-sm font-semibold text-primary">{{ request.effectiveApprovalCount ?? request.approvals.filter((item) => item.decision === 'approved').length }} of {{ request.approvalsRequiredSnapshot }} approvals</span>
             </div>
             <div v-if="request.requestedBy !== auth.user?.id && auth.user?.role.toLowerCase() !== 'admin'" class="mt-3 flex gap-2">
               <button class="btn" :disabled="decidingId === request.id" type="button" @click="decide(request.id, 'approved')">Approve</button>
@@ -339,6 +657,28 @@ onMounted(load);
           </article>
         </div>
         <p v-else class="text-sm text-slate-600">There are no pending withdrawal requests for this group.</p>
+        <div class="mt-6 border-t border-slate-200 pt-5">
+          <h3 class="mb-3 text-lg font-bold text-navy">Resolved Withdrawal History</h3>
+          <div v-if="resolvedRequests.length" class="space-y-3">
+            <article
+              v-for="request in resolvedRequests"
+              :key="request.id"
+              class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-slate-200 p-4"
+            >
+              <div>
+                <h4 class="font-bold text-navy">Request #{{ request.id }} · {{ formatPhp(request.amount) }}</h4>
+                <p class="mt-1 text-sm text-slate-600">{{ request.purpose }}</p>
+              </div>
+              <span
+                class="rounded-full px-3 py-1 text-xs font-bold"
+                :class="request.status === 'approved' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'"
+              >
+                {{ request.status.toUpperCase() }}
+              </span>
+            </article>
+          </div>
+          <p v-else class="text-sm text-slate-600">There is no resolved withdrawal history for this group.</p>
+        </div>
       </section>
 
       <section class="panel mt-6 p-6">
@@ -384,6 +724,34 @@ onMounted(load);
           <div><dt class="font-semibold text-slate-500">Group role</dt><dd class="mt-1 capitalize text-navy">{{ selectedMember.groupRole }}</dd></div>
         </dl>
       </section>
+    </div>
+    <div v-if="kickTarget && isOwner" class="fixed inset-0 z-[210] flex items-center justify-center bg-slate-950/50 p-4" role="presentation" @click.self="kickTarget = null">
+      <form class="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-xl" aria-labelledby="kick-request-title" aria-modal="true" role="dialog" @submit.prevent="submitKickRequest">
+        <div>
+          <p class="text-xs font-bold uppercase tracking-[0.18em] text-red-700">Member removal</p>
+          <h2 id="kick-request-title" class="mt-2 text-2xl font-bold text-navy">
+            Request to kick {{ memberDisplayName(kickTarget) }}?
+          </h2>
+          <p class="mt-2 text-sm text-slate-600">
+            The member is removed only after two eligible group members approve.
+          </p>
+        </div>
+        <p v-if="memberError" class="rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">
+          {{ memberError }}
+        </p>
+        <label class="block space-y-2 text-sm font-semibold text-navy">
+          Reason (optional)
+          <textarea v-model.trim="kickReason" class="field min-h-24" maxlength="1000" />
+        </label>
+        <div class="flex justify-end gap-2">
+          <button class="btn btn-secondary" :disabled="kickSubmitting" type="button" @click="kickTarget = null">
+            Cancel
+          </button>
+          <button class="button-primary !bg-red-700 hover:!bg-red-800" :disabled="kickSubmitting" type="submit">
+            {{ kickSubmitting ? 'Submitting…' : 'Submit kick request' }}
+          </button>
+        </div>
+      </form>
     </div>
   </section>
 </template>

@@ -43,6 +43,7 @@ export interface GroupWallet {
   ownerId: number;
   inviteCode: string;
   approvalsRequired: number;
+  configuredApprovalsRequired?: number;
   balance: DecimalValue;
   status: string;
   members: GroupMember[];
@@ -98,6 +99,7 @@ export interface WithdrawalRequest {
   purpose: string;
   status: string;
   approvalsRequiredSnapshot: number;
+  effectiveApprovalCount?: number;
   payoutChannel?: string | null;
   payoutAccountNumber?: string | null;
   approvals: WithdrawalApproval[];

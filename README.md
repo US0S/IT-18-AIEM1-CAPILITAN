@@ -28,6 +28,14 @@ prefix.
 - `frontend/pages/`, `frontend/layouts/`, `frontend/components/` — public,
   member, and administrator screens with responsive navigation.
 
+Group members can join active wallets with a case-insensitive invitation code
+through `POST /api/groupmembers/join`; joins are audited and the group list
+includes the code for wallet members. Savings vault creation enforces a limit
+of three active vaults per user; closing an empty vault releases a slot.
+Group withdrawal approvals are capped to the number of eligible non-requester
+members. Wallet owners can edit wallet settings and initiate member removal,
+which requires two eligible member approvals before the member is removed.
+
 ## Local setup
 
 1. Copy `.env.example` to `.env` and set a private JWT secret (at least 32

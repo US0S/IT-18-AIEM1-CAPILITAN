@@ -5,13 +5,11 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateWithdrawalapprovalDto } from './dto/create-withdrawalapproval.dto';
 import { UpdateWithdrawalapprovalDto } from './dto/update-withdrawalapproval.dto';
-import { PaymentStatus } from '../generated/prisma/client';
-import { appendAuditEntry } from '../auditlogs/audit-chain';
+import { reconcileGroupWithdrawal } from '../withdrawalrequests/withdrawal-settlement';
 
 @Injectable()
 export class WithdrawalapprovalsService {
@@ -31,7 +29,7 @@ export class WithdrawalapprovalsService {
     }
     const request = await this.prisma.withdrawalRequest.findUnique({
       where: { id: input.requestId },
-      include: { group: { include: { members: true } }, approvals: true },
+      include: { group: { include: { members: true } } },
     });
     if (!request) throw new NotFoundException('Withdrawal request not found');
     if (request.requestedBy === requester.id) {
@@ -59,15 +57,30 @@ export class WithdrawalapprovalsService {
       throw new BadRequestException('Only pending withdrawals can be approved');
     try {
       const approval = await this.prisma.$transaction(async (transaction) => {
+        await transaction.$queryRaw`SELECT "id" FROM "group_wallets" WHERE "id" = ${request.groupId} FOR UPDATE`;
         await transaction.$queryRaw`SELECT "id" FROM "withdrawal_requests" WHERE "id" = ${input.requestId} FOR UPDATE`;
         const lockedRequest =
           await transaction.withdrawalRequest.findUniqueOrThrow({
             where: { id: input.requestId },
-            include: { group: true, approvals: true },
+            include: { group: { include: { members: true } } },
           });
         if (lockedRequest.status !== 'pending') {
           throw new BadRequestException(
             'Only pending withdrawals can be approved',
+          );
+        }
+        if (lockedRequest.requestedBy === requester.id) {
+          throw new ForbiddenException(
+            'The requester cannot approve their own withdrawal',
+          );
+        }
+        if (
+          !lockedRequest.group.members.some(
+            (member) => member.userId === requester.id,
+          )
+        ) {
+          throw new ForbiddenException(
+            'Only group members can approve withdrawals',
           );
         }
         const approval = await transaction.withdrawalApproval.create({
@@ -77,76 +90,11 @@ export class WithdrawalapprovalsService {
             decision: input.decision,
           },
         });
-        const approvals = [...lockedRequest.approvals, approval];
-        const rejected = approvals.some((item) => item.decision === 'rejected');
-        const approvedCount = approvals.filter(
-          (item) => item.decision === 'approved',
-        ).length;
-        if (rejected) {
-          await transaction.withdrawalRequest.update({
-            where: { id: lockedRequest.id },
-            data: { status: 'rejected' },
-          });
-        } else if (approvedCount >= lockedRequest.approvalsRequiredSnapshot) {
-          await transaction.$queryRaw`SELECT "id" FROM "group_wallets" WHERE "id" = ${lockedRequest.groupId} FOR UPDATE`;
-          await transaction.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${lockedRequest.requestedBy} FOR UPDATE`;
-          await transaction.$queryRaw`SELECT "id" FROM "accounts" WHERE "user_id" = ${lockedRequest.requestedBy} AND "status" = 'active' ORDER BY "id" ASC LIMIT 1 FOR UPDATE`;
-          let personalAccount = await transaction.account.findFirst({
-            where: { userId: lockedRequest.requestedBy, status: 'active' },
-            orderBy: { id: 'asc' },
-          });
-          if (!personalAccount) {
-            personalAccount = await transaction.account.create({
-              data: {
-                userId: lockedRequest.requestedBy,
-                accountNumber: `NB-${randomUUID()}`,
-                status: 'active',
-              },
-            });
-          }
-          const wallet = await transaction.groupWallet.findUnique({
-            where: { id: lockedRequest.groupId },
-          });
-          if (!wallet || wallet.balance.lt(lockedRequest.amount)) {
-            throw new BadRequestException('Insufficient group wallet balance');
-          }
-          await transaction.account.update({
-            where: { id: personalAccount.id },
-            data: { balance: { increment: lockedRequest.amount } },
-          });
-          await transaction.groupWallet.update({
-            where: { id: lockedRequest.groupId },
-            data: { balance: { decrement: lockedRequest.amount } },
-          });
-          await transaction.withdrawalRequest.update({
-            where: { id: lockedRequest.id },
-            data: { status: 'approved' },
-          });
-          const ledger = await transaction.transaction.create({
-            data: {
-              type: 'group_withdrawal_credit',
-              amount: lockedRequest.amount,
-              status: 'success',
-              paymentStatus: PaymentStatus.COMPLETED,
-              accountId: personalAccount.id,
-              groupId: lockedRequest.groupId,
-              withdrawalRequestId: lockedRequest.id,
-              referenceNo: `GWC-${randomUUID()}`,
-              idempotencyKey: `group-withdrawal-${lockedRequest.id}`,
-            },
-          });
-          await appendAuditEntry(transaction, {
-            userId: requester.id,
-            action: 'group_withdrawal.credited',
-            entityType: 'Transaction',
-            entityId: ledger.id,
-            details: {
-              requestId: lockedRequest.id,
-              creditedToUserId: lockedRequest.requestedBy,
-              amount: ledger.amount.toFixed(2),
-            },
-          });
-        }
+        await reconcileGroupWithdrawal(
+          transaction,
+          lockedRequest.id,
+          requester.id,
+        );
         return approval;
       });
       return approval;

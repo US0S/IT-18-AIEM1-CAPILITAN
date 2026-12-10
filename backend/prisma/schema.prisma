@@ -27,34 +27,49 @@ enum WithdrawalRequestStatus {
   rejected
 }
 
+enum MemberKickRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum MemberKickDecision {
+  APPROVE
+  REJECT
+}
+
 model User {
-  id                   Int                   @id @default(autoincrement())
-  fullName             String                @map("full_name") @db.VarChar(100)
-  firstName            String?               @map("first_name") @db.VarChar(100)
-  lastName             String?               @map("last_name") @db.VarChar(100)
-  nickname             String?               @db.VarChar(50)
-  studentId            String?               @map("student_id") @db.VarChar(50)
-  program              String?               @db.VarChar(100)
-  yearLevel            String?               @map("year_level") @db.VarChar(30)
-  bio                  String?               @db.VarChar(500)
-  contactNumber        String?               @map("contact_number") @db.VarChar(30)
-  address              String?               @db.VarChar(255)
-  email                String                @unique @db.VarChar(100)
-  passwordHash         String                @map("password_hash") @db.VarChar(255)
-  role                 String                @default("member") @db.VarChar(50)
-  isActive             Boolean               @default(true) @map("is_active")
-  createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamp
-  ownedWallets         GroupWallet[]         @relation("WalletOwner")
-  memberships          GroupMember[]
-  accounts             Account[]
-  withdrawalRequests   WithdrawalRequest[]   @relation("RequestedBy")
-  withdrawalApprovals  WithdrawalApproval[]  @relation("Approver")
-  createdDues          ContributionDue[]     @relation("CreatedBy")
-  auditLogs            AuditLog[]
-  savingsVaults        SavingsVault[]
-  contributionPayments ContributionPayment[]
-  receipts             Receipt[]
-  revokedTokens        RevokedToken[]
+  id                    Int                   @id @default(autoincrement())
+  fullName              String                @map("full_name") @db.VarChar(100)
+  firstName             String?               @map("first_name") @db.VarChar(100)
+  lastName              String?               @map("last_name") @db.VarChar(100)
+  nickname              String?               @db.VarChar(50)
+  studentId             String?               @map("student_id") @db.VarChar(50)
+  program               String?               @db.VarChar(100)
+  yearLevel             String?               @map("year_level") @db.VarChar(30)
+  bio                   String?               @db.VarChar(500)
+  contactNumber         String?               @map("contact_number") @db.VarChar(30)
+  address               String?               @db.VarChar(255)
+  email                 String                @unique @db.VarChar(100)
+  passwordHash          String                @map("password_hash") @db.VarChar(255)
+  role                  String                @default("member") @db.VarChar(50)
+  isActive              Boolean               @default(true) @map("is_active")
+  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamp
+  ownedWallets          GroupWallet[]         @relation("WalletOwner")
+  memberships           GroupMember[]
+  accounts              Account[]
+  withdrawalRequests    WithdrawalRequest[]   @relation("RequestedBy")
+  withdrawalApprovals   WithdrawalApproval[]  @relation("Approver")
+  createdDues           ContributionDue[]     @relation("CreatedBy")
+  auditLogs             AuditLog[]
+  savingsVaults         SavingsVault[]
+  contributionPayments  ContributionPayment[]
+  receipts              Receipt[]
+  revokedTokens         RevokedToken[]
+  initiatedKickRequests MemberKickRequest[]   @relation("KickRequestInitiator")
+  targetedKickRequests  MemberKickRequest[]   @relation("KickRequestTarget")
+  memberKickApprovals   MemberKickApproval[]
 
   @@map("users")
 }
@@ -85,6 +100,7 @@ model GroupWallet {
   withdrawalRequests WithdrawalRequest[]
   contributionDues   ContributionDue[]
   transactions       Transaction[]
+  memberKickRequests MemberKickRequest[]
 
   @@map("group_wallets")
 }
@@ -133,6 +149,38 @@ model WithdrawalApproval {
 
   @@unique([requestId, approverId])
   @@map("withdrawal_approvals")
+}
+
+model MemberKickRequest {
+  id                Int                     @id @default(autoincrement())
+  groupId           Int                     @map("group_id")
+  targetUserId      Int                     @map("target_user_id")
+  initiatedBy       Int                     @map("initiated_by")
+  reason            String?                 @db.Text
+  approvalsRequired Int                     @default(2) @map("approvals_required")
+  status            MemberKickRequestStatus @default(PENDING)
+  createdAt         DateTime                @default(now()) @map("created_at") @db.Timestamp
+  group             GroupWallet             @relation(fields: [groupId], references: [id])
+  targetUser        User                    @relation("KickRequestTarget", fields: [targetUserId], references: [id])
+  initiator         User                    @relation("KickRequestInitiator", fields: [initiatedBy], references: [id])
+  approvals         MemberKickApproval[]
+
+  @@index([groupId, status])
+  @@index([targetUserId, status])
+  @@map("member_kick_requests")
+}
+
+model MemberKickApproval {
+  id            Int                @id @default(autoincrement())
+  kickRequestId Int                @map("kick_request_id")
+  voterId       Int                @map("voter_id")
+  decision      MemberKickDecision
+  decidedAt     DateTime           @default(now()) @map("decided_at") @db.Timestamp
+  kickRequest   MemberKickRequest  @relation(fields: [kickRequestId], references: [id])
+  voter         User               @relation(fields: [voterId], references: [id])
+
+  @@unique([kickRequestId, voterId])
+  @@map("member_kick_approvals")
 }
 
 model ContributionDue {

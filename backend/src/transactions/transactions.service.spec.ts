@@ -37,7 +37,7 @@ describe('TransactionsService', () => {
       where: {
         OR: [
           { group: { members: { some: { userId: 21 } } } },
-          { groupId: null, account: { userId: 21 } },
+          { account: { userId: 21 } },
           { groupId: null, vault: { userId: 21 } },
         ],
       },
@@ -151,6 +151,46 @@ describe('TransactionsService', () => {
       accountOrWalletName: 'Student Council',
       accountNumber: null,
       purposeOrDescription: 'Approved expense',
+    });
+  });
+
+  it('allows the credited account owner to inspect a group withdrawal', async () => {
+    prisma.transaction.findUnique.mockResolvedValue({
+      id: 12,
+      type: 'group_withdrawal_credit',
+      amount: { toFixed: () => '100.00' },
+      status: 'success',
+      paymentStatus: 'COMPLETED',
+      accountId: 5,
+      groupId: 6,
+      vaultId: null,
+      referenceNo: 'GW-test',
+      idempotencyKey: 'group-withdrawal-12',
+      createdAt: new Date('2026-01-03T00:00:00.000Z'),
+      paymentChannel: null,
+      payoutChannel: null,
+      providerId: null,
+      account: { userId: 21, accountNumber: 'NB-0021' },
+      group: { name: 'Student Council', members: [] },
+      vault: null,
+      withdrawalRequest: { purpose: 'Approved expense' },
+      contribution: null,
+    });
+
+    await expect(
+      service.findOneDetail(12, {
+        id: 21,
+        email: 'member@example.com',
+        role: 'member',
+      }),
+    ).resolves.toMatchObject({
+      scope: 'GROUP',
+      type: 'GROUP_WITHDRAWAL',
+      accountOrWalletName: 'Student Council',
+      accountNumber: 'NB-0021',
+      purposeOrDescription: 'Approved expense',
+      referenceNo: 'GW-test',
+      status: 'COMPLETED',
     });
   });
 

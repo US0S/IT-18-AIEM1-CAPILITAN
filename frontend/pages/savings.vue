@@ -16,6 +16,13 @@ const errorMessage = ref('');
 const successMessage = ref('');
 
 const annualMultiplier = 0.000625;
+const maxActiveVaults = 3;
+const activeVaults = computed(() =>
+  vaults.value.filter((vault) => vault.status.toLowerCase() === 'active'),
+);
+const vaultLimitReached = computed(
+  () => activeVaults.value.length >= maxActiveVaults,
+);
 const totalSavings = computed(() =>
   vaults.value.reduce((total, vault) => total + Number(vault.balance), 0),
 );
@@ -141,9 +148,34 @@ onMounted(load);
       <article class="panel p-5"><p class="text-sm text-slate-600">Total savings</p><p class="mt-1 text-3xl font-bold text-navy">{{ formatPhp(totalSavings) }}</p></article>
       <article class="panel p-5"><p class="text-sm text-slate-600">Personal balance</p><p class="mt-1 text-3xl font-bold text-navy">{{ formatPhp(accounts.activeAccount?.balance ?? 0) }}</p></article>
     </div>
-    <form class="panel mb-6 flex flex-wrap items-end gap-3 p-5" @submit.prevent="createVault">
-      <label class="min-w-60 flex-1 space-y-2 text-sm font-semibold text-navy">Vault name<input v-model.trim="name" class="field" maxlength="100" required></label>
-      <button class="button-primary" :disabled="submitting" type="submit">{{ submitting ? 'Creating…' : 'Create a Savings Vault' }}</button>
+    <form class="panel mb-6 space-y-4 p-5" @submit.prevent="createVault">
+      <header class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-lg font-bold text-navy">Create a savings vault</h2>
+          <p class="mt-1 text-sm text-slate-600">You can have up to 3 active vaults at a time.</p>
+        </div>
+        <span class="rounded-full bg-primary-soft px-3 py-1.5 text-sm font-semibold text-primary">
+          Active vaults: {{ activeVaults.length }} / {{ maxActiveVaults }}
+        </span>
+      </header>
+      <p v-if="vaultLimitReached" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800" role="status">
+        You have reached the 3-vault limit. Close an empty vault to make room for a new one.
+      </p>
+      <div class="flex flex-wrap items-end gap-3">
+        <label class="min-w-60 flex-1 space-y-2 text-sm font-semibold text-navy">
+          Vault name
+          <input
+            v-model.trim="name"
+            class="field"
+            :disabled="vaultLimitReached || submitting"
+            maxlength="100"
+            required
+          >
+        </label>
+        <button class="button-primary" :disabled="submitting || vaultLimitReached" type="submit">
+          {{ submitting ? 'Creating…' : 'Create a Savings Vault' }}
+        </button>
+      </div>
     </form>
     <p v-if="loading" class="panel p-8 text-slate-600">Loading your savings…</p>
     <div v-else-if="vaults.length" class="grid gap-5 md:grid-cols-2">

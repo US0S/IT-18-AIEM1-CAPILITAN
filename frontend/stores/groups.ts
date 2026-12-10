@@ -46,6 +46,13 @@ export const useGroupsStore = defineStore('groups', () => {
     return group;
   }
 
+  async function joinGroup(inviteCode: string) {
+    return await api<GroupWallet>('/groupmembers/join', {
+      method: 'POST',
+      body: { inviteCode: inviteCode.trim() },
+    });
+  }
+
   async function fetchDues() {
     dues.value = await api<ContributionDue[]>('/contributiondues');
     return dues.value;
@@ -80,6 +87,7 @@ export const useGroupsStore = defineStore('groups', () => {
     fetchGroups,
     fetchGroup,
     createGroup,
+    joinGroup,
     fetchDues,
     createDue,
     payDue,

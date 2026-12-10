@@ -1,5 +1,6 @@
 import { ForbiddenException, HttpStatus } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { PaymentStatus, Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { createMockPrismaService } from '../common/testing/test-mocks';
 import { WithdrawalrequestsService } from './withdrawalrequests.service';
@@ -36,17 +37,57 @@ describe('WithdrawalrequestsService', () => {
     ).resolves.toEqual([]);
     expect(prisma.withdrawalRequest.findMany).toHaveBeenCalledWith({
       where: undefined,
-      include: { approvals: true },
+      include: {
+        approvals: true,
+        group: {
+          select: {
+            approvalsRequired: true,
+            members: { select: { userId: true } },
+          },
+        },
+      },
       orderBy: { createdAt: 'desc' },
     });
   });
 
-  it('snapshots the wallet quorum when creating a withdrawal request', async () => {
+  it('returns the effective quorum and counts only active eligible approvals', async () => {
+    prisma.withdrawalRequest.findMany.mockResolvedValue([
+      {
+        id: 9,
+        groupId: 8,
+        requestedBy: 7,
+        amount: 25,
+        status: 'approved',
+        approvalsRequiredSnapshot: 3,
+        payoutAccountHolderName: 'Owner',
+        payoutAccountNumber: '123456789',
+        group: {
+          approvalsRequired: 3,
+          members: [{ userId: 7 }, { userId: 8 }],
+        },
+        approvals: [
+          { approverId: 8, decision: 'approved' },
+          { approverId: 9, decision: 'approved' },
+          { approverId: 7, decision: 'approved' },
+        ],
+      },
+    ]);
+
+    await expect(
+      service.findAll({ id: 1, email: 'admin@example.com', role: 'admin' }),
+    ).resolves.toMatchObject([
+      { approvalsRequiredSnapshot: 1, effectiveApprovalCount: 1 },
+    ]);
+  });
+
+  it('caps the withdrawal quorum to the eligible members when creating a request', async () => {
     prisma.groupWallet.findUnique.mockResolvedValue({
       id: 8,
       approvalsRequired: 3,
+      status: 'active',
     });
     prisma.groupMember.findUnique.mockResolvedValue({ id: 2, role: 'owner' });
+    prisma.groupMember.count.mockResolvedValue(2);
     prisma.withdrawalRequest.findFirst.mockResolvedValue(null);
     prisma.withdrawalRequest.create.mockResolvedValue({
       id: 9,
@@ -67,7 +108,7 @@ describe('WithdrawalrequestsService', () => {
       expect.objectContaining({
         data: expect.objectContaining({
           requestedBy: 22,
-          approvalsRequiredSnapshot: 3,
+          approvalsRequiredSnapshot: 1,
         }),
         include: { approvals: true },
       }),
@@ -78,6 +119,7 @@ describe('WithdrawalrequestsService', () => {
     prisma.groupWallet.findUnique.mockResolvedValue({
       id: 8,
       approvalsRequired: 2,
+      status: 'active',
     });
     prisma.groupMember.findUnique.mockResolvedValue({ id: 2, role: 'owner' });
     prisma.withdrawalRequest.findFirst.mockResolvedValue({ id: 7 });
@@ -99,6 +141,7 @@ describe('WithdrawalrequestsService', () => {
     prisma.groupWallet.findUnique.mockResolvedValue({
       id: 8,
       approvalsRequired: 2,
+      status: 'active',
     });
     prisma.groupMember.findUnique.mockResolvedValue({ id: 2, role: 'owner' });
     prisma.contributionDue.findFirst.mockResolvedValue({ id: 5 });
@@ -114,5 +157,139 @@ describe('WithdrawalrequestsService', () => {
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(prisma.withdrawalRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('immediately settles a solo-member withdrawal without requiring votes', async () => {
+    const request = {
+      id: 9,
+      groupId: 8,
+      requestedBy: 22,
+      amount: new Prisma.Decimal(25),
+      approvalsRequiredSnapshot: 0,
+      status: 'pending',
+    };
+    prisma.groupWallet.findUnique
+      .mockResolvedValueOnce({
+        id: 8,
+        approvalsRequired: 3,
+        status: 'active',
+      })
+      .mockResolvedValueOnce({ approvalsRequired: 3 })
+      .mockResolvedValueOnce({
+        id: 8,
+        balance: new Prisma.Decimal(100),
+      });
+    prisma.groupMember.findUnique.mockResolvedValue({ id: 2, role: 'owner' });
+    prisma.groupMember.count.mockResolvedValue(1);
+    prisma.withdrawalRequest.findFirst.mockResolvedValue(null);
+    prisma.withdrawalRequest.create.mockResolvedValue({
+      ...request,
+      approvals: [],
+    });
+    prisma.withdrawalRequest.findUniqueOrThrow.mockResolvedValue(request);
+    prisma.withdrawalRequest.findUnique.mockResolvedValue({ groupId: 8 });
+    prisma.account.findFirst.mockResolvedValue({
+      id: 5,
+      userId: 22,
+      status: 'active',
+    });
+    prisma.withdrawalApproval.count
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(0);
+    prisma.transaction.create.mockResolvedValue({
+      id: 12,
+      amount: new Prisma.Decimal(25),
+    });
+    prisma.auditLog.findFirst.mockResolvedValue(null);
+    prisma.auditLog.create.mockResolvedValue({ id: 13 });
+
+    await service.create(
+      { groupId: 8, amount: 25, purpose: 'Supplies' },
+      { id: 22, email: 'owner@example.com', role: 'member' },
+    );
+
+    expect(prisma.withdrawalRequest.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          approvalsRequiredSnapshot: 0,
+          status: 'pending',
+        }),
+      }),
+    );
+    expect(prisma.withdrawalRequest.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'pending' }),
+      }),
+    );
+    expect(prisma.account.update).toHaveBeenCalledWith({
+      where: { id: 5 },
+      data: { balance: { increment: expect.anything() } },
+    });
+    expect(prisma.withdrawalApproval.create).not.toHaveBeenCalled();
+    expect(prisma.transaction.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        paymentStatus: PaymentStatus.COMPLETED,
+      }),
+    });
+  });
+
+  it('reconciles an already-quorate pending request while listing requests', async () => {
+    const request = {
+      id: 9,
+      groupId: 8,
+      requestedBy: 7,
+      amount: new Prisma.Decimal(25),
+      purpose: 'Supplies',
+      status: 'pending',
+      approvalsRequiredSnapshot: 3,
+      payoutAccountHolderName: null,
+      payoutAccountNumber: null,
+      group: {
+        approvalsRequired: 3,
+        members: [{ userId: 7 }, { userId: 8 }],
+      },
+      approvals: [{ approverId: 8, decision: 'approved' }],
+    };
+    prisma.withdrawalRequest.findMany
+      .mockResolvedValueOnce([request])
+      .mockResolvedValueOnce([{ ...request, status: 'approved' }]);
+    prisma.withdrawalRequest.findUniqueOrThrow.mockResolvedValue(request);
+    prisma.withdrawalRequest.findUnique.mockResolvedValue({ groupId: 8 });
+    prisma.groupWallet.findUnique
+      .mockResolvedValueOnce({ approvalsRequired: 3 })
+      .mockResolvedValueOnce({ id: 8, balance: new Prisma.Decimal(100) });
+    prisma.groupMember.count.mockResolvedValue(2);
+    prisma.withdrawalApproval.count
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(0);
+    prisma.account.findFirst.mockResolvedValue({
+      id: 5,
+      userId: 7,
+      status: 'active',
+    });
+    prisma.transaction.create.mockResolvedValue({
+      id: 12,
+      amount: new Prisma.Decimal(25),
+    });
+    prisma.auditLog.findFirst.mockResolvedValue(null);
+    prisma.auditLog.create.mockResolvedValue({ id: 13 });
+
+    await expect(
+      service.findAll({ id: 1, email: 'admin@example.com', role: 'admin' }),
+    ).resolves.toMatchObject([
+      {
+        id: 9,
+        status: 'approved',
+        approvalsRequiredSnapshot: 1,
+        effectiveApprovalCount: 1,
+      },
+    ]);
+    expect(prisma.transaction.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        type: 'group_withdrawal_credit',
+        groupId: 8,
+        withdrawalRequestId: 9,
+      }),
+    });
   });
 });

@@ -65,6 +65,16 @@ function getStatus(transaction: LedgerTransaction) {
   return 'FAILED';
 }
 
+function formatTransactionType(type: string) {
+  if (
+    ['group_withdrawal_credit', 'group_cash_out', 'group_withdrawal', 'withdrawal']
+      .includes(type.toLowerCase())
+  ) {
+    return 'Group Withdrawal';
+  }
+  return type.replaceAll('_', ' ');
+}
+
 function statusClasses(status: string) {
   if (status === 'COMPLETED') return 'bg-green-100 text-green-800';
   if (status === 'PENDING') return 'bg-amber-100 text-amber-800';
@@ -128,7 +138,7 @@ onBeforeUnmount(() => {
               :key="transaction.id"
               class="cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary"
               tabindex="0"
-              :aria-label="`View details for ${transaction.type.replaceAll('_', ' ')} transaction ${transaction.referenceNo ?? transaction.id}`"
+              :aria-label="`View details for ${formatTransactionType(transaction.type)} transaction ${transaction.referenceNo ?? transaction.id}`"
               @click="openDetails(transaction)"
               @keydown.enter.prevent="openDetails(transaction)"
               @keydown.space.prevent="openDetails(transaction)"
@@ -137,7 +147,7 @@ onBeforeUnmount(() => {
                 {{ transaction.createdAt ? new Date(transaction.createdAt).toLocaleString() : '—' }}
               </td>
               <td class="px-5 py-4 font-medium capitalize text-navy">
-                {{ transaction.type.replaceAll('_', ' ') }}
+                {{ formatTransactionType(transaction.type) }}
               </td>
               <td class="whitespace-nowrap px-5 py-4 font-semibold text-navy">
                 {{ formatPhp(transaction.amount) }}
@@ -174,7 +184,7 @@ onBeforeUnmount(() => {
           <div>
             <p class="text-xs font-bold uppercase tracking-[0.18em] text-primary">Transaction details</p>
             <h2 id="transaction-detail-title" class="mt-1 text-2xl font-bold text-navy">
-              {{ detail?.type.replaceAll('_', ' ') ?? 'Loading transaction…' }}
+              {{ detail ? formatTransactionType(detail.type) : 'Loading transaction…' }}
             </h2>
           </div>
           <button class="btn btn-secondary shrink-0" type="button" aria-label="Close details" @click="closeDetails">

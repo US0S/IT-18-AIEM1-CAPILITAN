@@ -26,6 +26,8 @@ export function createMockPrismaService() {
     contributionPayment: createMockModel(),
     groupMember: createMockModel(),
     groupWallet: createMockModel(),
+    memberKickApproval: createMockModel(),
+    memberKickRequest: createMockModel(),
     receipt: createMockModel(),
     revokedToken: createMockModel(),
     savingsVault: createMockModel(),
