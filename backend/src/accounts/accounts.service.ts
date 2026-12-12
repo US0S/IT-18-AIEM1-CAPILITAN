@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
@@ -8,6 +8,39 @@ import { UpdateAccountDto } from './dto/update-account.dto';
 @Injectable()
 export class AccountsService {
   constructor(private readonly prisma: PrismaService) {}
+
+  async lookup(identifier: string, requester: AuthenticatedUser) {
+    const normalized = identifier.trim();
+    if (!normalized) throw new BadRequestException('identifier is required');
+    let account: any = await this.prisma.account.findFirst({
+      where: {
+        accountNumber: { equals: normalized, mode: 'insensitive' },
+        status: { equals: 'active', mode: 'insensitive' },
+      },
+      include: { user: { select: { id: true, fullName: true, firstName: true, lastName: true, nickname: true, email: true, isActive: true } } },
+    });
+    if (!account) {
+      const user = await this.prisma.user.findUnique({
+        where: { email: normalized.toLowerCase() },
+        select: { id: true, fullName: true, firstName: true, lastName: true, nickname: true, email: true, isActive: true, accounts: { where: { status: { equals: 'active', mode: 'insensitive' } }, take: 1 } },
+      });
+      if (user?.isActive && user.accounts[0]) account = { ...user.accounts[0], user };
+    }
+    if (!account?.user || !account.user.isActive || account.status.toLowerCase() !== 'active') {
+      throw new NotFoundException('NexusBank account not found');
+    }
+    if (account.user.id === requester.id) {
+      throw new BadRequestException('You cannot transfer funds to your own personal account.');
+    }
+    const recipientName = account.user.nickname ||
+      [account.user.firstName, account.user.lastName].filter(Boolean).join(' ') ||
+      account.user.fullName;
+    return {
+      found: true,
+      accountNumber: account.accountNumber,
+      recipientName,
+    };
+  }
 
   create(input: CreateAccountDto, requester: AuthenticatedUser) {
     if (requester.role === 'admin' || requester.id !== input.userId) {

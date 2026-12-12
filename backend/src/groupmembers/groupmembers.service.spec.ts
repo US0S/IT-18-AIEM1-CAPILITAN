@@ -159,7 +159,11 @@ describe('GroupmembersService', () => {
       id: 8,
       ownerId: 7,
       status: 'active',
-      members: [{ userId: 7 }, { userId: 8 }, { userId: 9 }],
+      members: [
+        { userId: 7, role: 'owner' },
+        { userId: 8, role: 'member' },
+        { userId: 9, role: 'admin' },
+      ],
     });
     prisma.memberKickRequest.findFirst.mockResolvedValue(null);
     prisma.memberKickRequest.create.mockResolvedValue({
@@ -211,7 +215,11 @@ describe('GroupmembersService', () => {
       id: 8,
       ownerId: 7,
       status: 'active',
-      members: [{ userId: 7 }, { userId: 8 }, { userId: 9 }],
+      members: [
+        { userId: 7, role: 'owner' },
+        { userId: 8, role: 'member' },
+        { userId: 9, role: 'member' },
+      ],
     });
 
     await expect(
@@ -225,11 +233,11 @@ describe('GroupmembersService', () => {
   });
 
   it('lists pending kick requests with active approval counts and current vote state', async () => {
-    prisma.groupWallet.findUnique.mockResolvedValue({ id: 8 });
+    prisma.groupWallet.findUnique.mockResolvedValue({ id: 8, ownerId: 7 });
     prisma.groupMember.findUnique.mockResolvedValue({ id: 12 });
     prisma.groupMember.findMany.mockResolvedValue([
-      { userId: 7 },
-      { userId: 8 },
+      { userId: 7, role: 'owner' },
+      { userId: 8, role: 'member' },
     ]);
     prisma.memberKickRequest.findMany.mockResolvedValue([
       {
@@ -274,11 +282,7 @@ describe('GroupmembersService', () => {
         { targetUserId: 8 },
         { id: 7, email: 'owner@example.com', role: 'member' },
       ),
-    ).rejects.toThrow(
-      new BadRequestException(
-        'At least 2 eligible members are required to approve kicking a member.',
-      ),
-    );
+    ).resolves.toMatchObject({ direct: true, targetUserId: 8 });
     expect(prisma.memberKickRequest.create).not.toHaveBeenCalled();
   });
 
@@ -293,7 +297,12 @@ describe('GroupmembersService', () => {
       targetUser: { id: 8, nickname: 'Target' },
       initiator: { id: 7, nickname: 'Owner' },
       group: {
-        members: [{ userId: 7 }, { userId: 8 }, { userId: 9 }],
+        ownerId: 7,
+        members: [
+          { userId: 7, role: 'owner' },
+          { userId: 8, role: 'member' },
+          { userId: 9, role: 'admin' },
+        ],
       },
       approvals: [{ id: 5, voterId: 9, decision: 'APPROVE' }],
     };
@@ -372,7 +381,14 @@ describe('GroupmembersService', () => {
       status: 'PENDING',
       targetUser: { id: 8 },
       initiator: { id: 7 },
-      group: { members: [{ userId: 7 }, { userId: 8 }, { userId: 9 }] },
+      group: {
+        ownerId: 7,
+        members: [
+          { userId: 7, role: 'owner' },
+          { userId: 8, role: 'member' },
+          { userId: 9, role: 'admin' },
+        ],
+      },
       approvals: [],
     };
     prisma.memberKickRequest.findUnique.mockResolvedValue({ groupId: 8 });

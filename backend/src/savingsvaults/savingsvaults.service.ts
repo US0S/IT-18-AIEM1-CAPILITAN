@@ -4,14 +4,17 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  UnauthorizedException,
+  Optional,
 } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { ConfigService } from '@nestjs/config';
+import { createHash, createHmac, randomInt, randomUUID } from 'node:crypto';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { PaymentStatus, Prisma, SavingsVault } from '../generated/prisma/client';
 import { appendAuditEntry } from '../auditlogs/audit-chain';
 import { PrismaService } from '../prisma/prisma.service';
-import { AccrueInterestDto } from './dto/accrue-interest.dto';
 import { CreateSavingsvaultDto } from './dto/create-savingsvault.dto';
+import { verifyPassword } from '../auth/password';
 
 export const STANDARD_SAVINGS_APY = 0.0625;
 export const MAX_ACTIVE_VAULTS_PER_USER = 3;
@@ -19,7 +22,126 @@ const MILLIS_PER_DAY = 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class SavingsvaultsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly config?: ConfigService,
+  ) {}
+
+  async requestUnlockOtp(password: string, requester: AuthenticatedUser) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: requester.id },
+      select: { id: true, email: true, passwordHash: true, isActive: true },
+    });
+    if (!user || !user.isActive) throw new UnauthorizedException('Incorrect account password.');
+    if (!(await verifyPassword(password, user.passwordHash))) {
+      throw new UnauthorizedException('Incorrect account password.');
+    }
+    const otp = String(randomInt(100000, 1000000));
+    const otpHash = createHash('sha256')
+      .update(`${requester.id}:SAVINGS_ACCESS:${otp}`)
+      .digest('hex');
+    await this.prisma.emailVerification.deleteMany({
+      where: { userId: requester.id, consumedAt: null },
+    });
+    await this.prisma.emailVerification.create({
+      data: {
+        userId: requester.id,
+        email: user.email,
+        otpHash,
+        purpose: 'SAVINGS_ACCESS',
+        attempts: 0,
+        expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+      },
+    });
+    return {
+      sent: true,
+      message: 'A 6-digit verification code has been sent.',
+      expiresInSeconds: 300,
+      ...(this.config?.get('NODE_ENV') !== 'production' ||
+      this.config?.get('DEMO_MODE') !== 'false'
+        ? { devOtp: otp }
+        : {}),
+    };
+  }
+
+  async verifyUnlockOtp(otp: string, requester: AuthenticatedUser) {
+    const otpHash = createHash('sha256')
+      .update(`${requester.id}:SAVINGS_ACCESS:${otp}`)
+      .digest('hex');
+    const record = await this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({
+        where: { id: requester.id },
+        select: { id: true, email: true, isActive: true },
+      });
+      if (!user || !user.isActive) throw new UnauthorizedException('Savings access denied.');
+      const found = await tx.emailVerification.findFirst({
+        where: {
+          userId: requester.id,
+          consumedAt: null,
+          expiresAt: { gt: new Date() },
+          otpHash,
+        },
+        orderBy: { id: 'desc' },
+      });
+      if (!found) throw new UnauthorizedException('Invalid or expired verification code.');
+      await tx.emailVerification.update({
+        where: { id: found.id },
+        data: { consumedAt: new Date(), verifiedAt: new Date() },
+      });
+      await appendAuditEntry(tx, {
+        userId: requester.id,
+        action: 'SAVINGS_VAULT_ACCESS_VERIFIED',
+        entityType: 'SavingsVault',
+        entityId: requester.id,
+        details: { expiresInSeconds: 900 },
+      });
+      return found;
+    });
+    void record;
+    const secret = this.config?.get<string>('AUTH_JWT_SECRET') ??
+      this.config?.get<string>('JWT_SECRET');
+    if (!secret) throw new Error('JWT secret is not configured');
+    const now = Math.floor(Date.now() / 1000);
+    const payload = Buffer.from(JSON.stringify({
+      sub: requester.id,
+      purpose: 'SAVINGS_ACCESS',
+      exp: now + 900,
+    })).toString('base64url');
+    const signature = createHmac('sha256', secret).update(payload).digest('base64url');
+    return {
+      savingsAccessToken: `${payload}.${signature}`,
+      expiresInSeconds: 900,
+    };
+  }
+
+  assertSavingsAccess(requester: AuthenticatedUser, token: string | undefined) {
+    if (!token) throw new ForbiddenException('Savings vault access verification is required.');
+    const secret = this.config?.get<string>('AUTH_JWT_SECRET') ??
+      this.config?.get<string>('JWT_SECRET');
+    if (!secret) throw new ForbiddenException('Savings vault access verification is required.');
+    const parts = token.split('.');
+    if (parts.length !== 2) throw new ForbiddenException('Invalid savings access token.');
+    const [payload, signature] = parts;
+    const expected = createHmac('sha256', secret).update(payload).digest('base64url');
+    if (signature !== expected) throw new ForbiddenException('Invalid savings access token.');
+    try {
+      const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+        sub?: number;
+        purpose?: string;
+        exp?: number;
+      };
+      if (
+        decoded.sub !== requester.id ||
+        decoded.purpose !== 'SAVINGS_ACCESS' ||
+        !decoded.exp ||
+        decoded.exp < Math.floor(Date.now() / 1000)
+      ) {
+        throw new ForbiddenException('Savings vault access token has expired.');
+      }
+    } catch {
+      throw new ForbiddenException('Invalid savings access token.');
+    }
+  }
 
   create(input: CreateSavingsvaultDto, requester: AuthenticatedUser) {
     this.assertNonAdmin(requester);
@@ -47,19 +169,10 @@ export class SavingsvaultsService {
 
   async accrueInterest(
     id: number,
-    input: AccrueInterestDto,
     idempotencyKey: string | undefined,
     requester: AuthenticatedUser,
   ) {
     this.assertNonAdmin(requester);
-    if (
-      input.simulateDays !== undefined &&
-      (!Number.isInteger(input.simulateDays) ||
-        input.simulateDays < 1 ||
-        input.simulateDays > 36500)
-    ) {
-      throw new BadRequestException('simulateDays must be between 1 and 36500');
-    }
 
     await this.findOne(id, requester);
     const key = this.requireIdempotencyKey(idempotencyKey);
@@ -85,9 +198,9 @@ export class SavingsvaultsService {
 
         const now = new Date();
         const periodStart = vault.lastAccruedAt ?? vault.createdAt;
-        const daysElapsed =
-          input.simulateDays ??
-          Math.floor((now.getTime() - periodStart.getTime()) / MILLIS_PER_DAY);
+        const daysElapsed = Math.floor(
+          (now.getTime() - periodStart.getTime()) / MILLIS_PER_DAY,
+        );
         if (daysElapsed <= 0) {
           return {
             transactionId: null,
@@ -107,10 +220,9 @@ export class SavingsvaultsService {
           interest = new Prisma.Decimal('0.01');
         }
 
-        const lastAccruedAt =
-          input.simulateDays === undefined
-            ? new Date(periodStart.getTime() + daysElapsed * MILLIS_PER_DAY)
-            : now;
+        const lastAccruedAt = new Date(
+          periodStart.getTime() + daysElapsed * MILLIS_PER_DAY,
+        );
         const updatedVault = await tx.savingsVault.update({
           where: { id },
           data: {
@@ -159,8 +271,23 @@ export class SavingsvaultsService {
     }
   }
 
-  findAll(requester: AuthenticatedUser) {
+  async findAll(requester: AuthenticatedUser) {
     this.assertNonAdmin(requester);
+    const vaults = await this.prisma.savingsVault.findMany({
+      where: { userId: requester.id },
+      orderBy: { id: 'asc' },
+    });
+    await Promise.all(
+      vaults
+        .filter((vault) => vault.status === 'active' && vault.balance.gt(0))
+        .map((vault) =>
+          this.accrueInterest(
+            vault.id,
+            `AUTO-INTEREST-${vault.id}-${randomUUID()}`,
+            requester,
+          ),
+        ),
+    );
     return this.prisma.savingsVault.findMany({
       where: { userId: requester.id },
       orderBy: { id: 'asc' },

@@ -33,4 +33,25 @@ describe('AccountsService', () => {
       orderBy: { id: 'asc' },
     });
   });
+
+  it('rejects lookup of the requesting own account', async () => {
+    prisma.account.findFirst.mockResolvedValue({
+      id: 4,
+      accountNumber: 'NB-SELF',
+      status: 'active',
+      user: {
+        id: 8,
+        fullName: 'Self User',
+        firstName: 'Self',
+        lastName: 'User',
+        nickname: null,
+        email: 'member@example.com',
+        isActive: true,
+      },
+    });
+
+    await expect(
+      service.lookup('NB-SELF', { id: 8, email: 'member@example.com', role: 'member' }),
+    ).rejects.toThrow('You cannot transfer funds to your own personal account.');
+  });
 });

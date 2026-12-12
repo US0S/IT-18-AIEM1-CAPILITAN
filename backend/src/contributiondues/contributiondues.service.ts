@@ -23,6 +23,9 @@ export class ContributionduesService {
       where: { id: input.groupId },
     });
     if (!wallet) throw new NotFoundException('Group wallet not found');
+    if (wallet.status && wallet.status.toLowerCase() !== 'active') {
+      throw new ConflictException('Archived group wallets cannot create contribution dues');
+    }
     await this.assertManager(input.groupId, requester, wallet.ownerId);
     return this.prisma.contributionDue.create({
       data: {
@@ -104,6 +107,16 @@ export class ContributionduesService {
       where: { id },
     });
     if (!due) throw new NotFoundException('Contribution due not found');
+    const wallet = await this.prisma.groupWallet.findUnique({
+      where: { id: due.groupId },
+      select: { id: true, status: true },
+    });
+    if (!wallet) throw new NotFoundException('Group wallet not found');
+    if (wallet.status.toLowerCase() !== 'active') {
+      throw new ConflictException(
+        'Archived group wallets cannot accept contribution payments',
+      );
+    }
     await this.assertMember(due.groupId, requester);
     const account = await this.prisma.account.findUnique({
       where: { id: input.accountId },
@@ -141,6 +154,16 @@ export class ContributionduesService {
         await tx.$queryRaw`SELECT "id" FROM "contribution_dues" WHERE "id" = ${id} FOR UPDATE`;
         const due = await tx.contributionDue.findUnique({ where: { id } });
         if (!due) throw new NotFoundException('Contribution due not found');
+        const wallet = await tx.groupWallet.findUnique({
+          where: { id: due.groupId },
+          select: { status: true },
+        });
+        if (!wallet) throw new NotFoundException('Group wallet not found');
+        if (wallet.status.toLowerCase() !== 'active') {
+          throw new ConflictException(
+            'Archived group wallets cannot accept contribution payments',
+          );
+        }
         await tx.$queryRaw`SELECT "id" FROM "accounts" WHERE "id" = ${input.accountId} FOR UPDATE`;
         const account = await tx.account.findUnique({
           where: { id: input.accountId },
@@ -328,9 +351,9 @@ export class ContributionduesService {
       where: { groupId_userId: { groupId, userId: requester.id } },
       select: { role: true },
     });
-    if (member?.role !== 'owner') {
+    if (!member || !['owner', 'admin'].includes(member.role?.toLowerCase() ?? '')) {
       throw new ForbiddenException(
-        'Only the wallet owner can manage contribution dues',
+        'Only the wallet owner or group admins can manage contribution dues',
       );
     }
   }

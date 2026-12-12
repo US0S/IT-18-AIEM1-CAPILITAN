@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
 import { createMockPrismaService } from '../common/testing/test-mocks';
 import { UsersService } from './users.service';
+import { hashPassword } from '../auth/password';
 
 describe('UsersService', () => {
   let service: UsersService;
@@ -22,6 +23,23 @@ describe('UsersService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  it('rejects email change requests with an incorrect password', async () => {
+    prisma.user.findUnique.mockResolvedValue({
+      id: 8,
+      email: 'member@example.com',
+      passwordHash: await hashPassword('Correct!Password8'),
+      isActive: true,
+    });
+
+    await expect(
+      service.requestEmailChange(
+        { id: 8, email: 'member@example.com', role: 'member' },
+        'WrongPassword!',
+        'new@example.com',
+      ),
+    ).rejects.toThrow('Incorrect account password.');
   });
 
   it('lists users using the safe projection', async () => {

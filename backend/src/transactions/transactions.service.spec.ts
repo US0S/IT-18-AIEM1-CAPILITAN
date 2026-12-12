@@ -23,6 +23,26 @@ describe('TransactionsService', () => {
     expect(service).toBeDefined();
   });
 
+  it('rejects direct contributions to archived group wallets', async () => {
+    prisma.groupMember.findUnique.mockResolvedValue({ id: 1 });
+    prisma.groupWallet.findUnique.mockResolvedValue({
+      id: 4,
+      status: 'archived',
+    });
+
+    await expect(
+      service.create(
+        {
+          type: 'contribution',
+          amount: 25,
+          accountId: 5,
+          groupId: 4,
+        },
+        { id: 21, email: 'member@example.com', role: 'member' },
+      ),
+    ).rejects.toThrow('Archived group wallets cannot accept contributions');
+  });
+
   it('filters a member transaction list to owned accounts and groups', async () => {
     prisma.transaction.findMany.mockResolvedValue([]);
 
@@ -152,7 +172,7 @@ describe('TransactionsService', () => {
     ).resolves.toMatchObject({
       id: 8,
       scope: 'PERSONAL',
-      type: 'CASH_IN',
+      type: 'DEPOSIT',
       amount: '125.00',
       status: 'COMPLETED',
       accountNumber: 'NB-0008',
