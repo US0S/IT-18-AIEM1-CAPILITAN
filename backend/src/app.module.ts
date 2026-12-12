@@ -17,6 +17,7 @@ import { XenditModule } from './xendit/xendit.module';
 import { SavingsvaultsModule } from './savingsvaults/savingsvaults.module';
 import { ReceiptsModule } from './receipts/receipts.module';
 import { AdminModule } from './admin/admin.module';
+import { ReportsModule } from './reports/reports.module';
 
 function validateEnvironment(config: Record<string, unknown>) {
   const getValue = (name: string) => {
@@ -131,6 +132,7 @@ function validateEnvironment(config: Record<string, unknown>) {
     SavingsvaultsModule,
     ReceiptsModule,
     AdminModule,
+    ReportsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

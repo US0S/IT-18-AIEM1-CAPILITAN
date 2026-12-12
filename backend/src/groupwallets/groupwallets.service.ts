@@ -434,4 +434,86 @@ export class GroupwalletsService {
       ),
     };
   }
+
+async getReport(
+  id: number,
+  requester: AuthenticatedUser,
+) {
+  // Check if the user is authorized
+  const wallet = await this.findOne(id, requester);
+
+  // Retrieve group transactions
+  const transactions = await this.prisma.transaction.findMany({
+    where: {
+      groupId: id,
+    },
+    select: {
+      id: true,
+      referenceNo: true,
+      type: true,
+      amount: true,
+      status: true,
+      createdAt: true,
+    },
+    orderBy: {
+      createdAt: 'desc',
+    },
+  });
+
+  // Calculate successful contributions
+  const contributions = await this.prisma.transaction.aggregate({
+    where: {
+      groupId: id,
+      type: 'contribution',
+      status: 'success',
+    },
+    _sum: {
+      amount: true,
+    },
+  });
+
+  // Calculate successful withdrawals
+  const withdrawals = await this.prisma.transaction.aggregate({
+    where: {
+      groupId: id,
+      type: {
+        in: [
+          'group_cash_out',
+          'group_withdrawal_credit',
+          'group_withdrawal',
+          'withdrawal',
+        ],
+      },
+      status: 'success',
+    },
+    _sum: {
+      amount: true,
+    },
+  });
+
+  return {
+    reportTitle: 'Group Wallet Financial Report',
+    generatedAt: new Date(),
+
+    group: {
+      id: wallet.id,
+      name: wallet.name,
+      status: wallet.status,
+      totalMembers: wallet.members.length,
+      createdAt: wallet.createdAt,
+    },
+
+    summary: {
+      availableBalance: wallet.balance.toFixed(2),
+      totalContributions:
+        contributions._sum.amount?.toFixed(2) ?? '0.00',
+      totalWithdrawals:
+        withdrawals._sum.amount?.toFixed(2) ?? '0.00',
+      totalTransactions: transactions.length,
+    },
+
+    transactions,
+  };
+}
+
 }

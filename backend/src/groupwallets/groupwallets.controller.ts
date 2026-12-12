@@ -71,4 +71,16 @@ export class GroupwalletsController {
   remove(@Param('id') id: string, @Req() request: Request & { user: AuthenticatedUser }) {
     return this.groupwalletsService.remove(+id, request.user);
   }
+
+  @Get(':id/report')
+  getReport(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    return this.groupwalletsService.getReport(
+      id,
+      request.user,
+    );
+  }
+
 }

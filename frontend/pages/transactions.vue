@@ -194,7 +194,26 @@ onBeforeUnmount(() => {
         <h1 class="text-3xl font-bold text-navy sm:text-4xl">Transactions</h1>
         <p class="mt-2 text-sm text-slate-600">Ledger activity for your personal accounts and group wallets.</p>
       </div>
-      <button class="btn btn-secondary" type="button" @click="load">Refresh</button>
+
+      <div class="flex flex-wrap gap-2">
+
+        <NuxtLink
+          to="/reports/personal"
+          class="btn"
+        >
+          Generate Personal Report
+        </NuxtLink>
+
+        <button
+          class="btn btn-secondary"
+          type="button"
+          @click="load"
+        >
+          Refresh
+        </button>
+
+      </div>
+      
     </header>
     <p v-if="errorMessage" class="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">
       {{ errorMessage }}

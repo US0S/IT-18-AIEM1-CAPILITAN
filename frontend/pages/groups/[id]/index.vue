@@ -571,12 +571,32 @@ onMounted(load);
     <template v-else-if="group">
       <header class="mb-7">
         <p class="mb-2 text-xs font-bold uppercase tracking-[0.2em] text-primary">Group wallet</p>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <h1 class="text-3xl font-bold text-navy sm:text-4xl">{{ group.name }}</h1>
-          <button v-if="isOwner" class="btn" type="button" @click="openWalletEditor">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+
+        <h1 class="text-3xl font-bold text-navy sm:text-4xl">
+          {{ group.name }}
+        </h1>
+
+        <div class="flex flex-wrap gap-2">
+
+          <NuxtLink
+            :to="`/groups/${group.id}/report`"
+            class="button-primary"
+          >
+            Generate Report
+          </NuxtLink>
+
+          <button
+            v-if="isOwner"
+            class="btn"
+            type="button"
+            @click="openWalletEditor"
+          >
             Edit wallet
           </button>
+
         </div>
+      </div>
         <div class="mt-3 flex flex-wrap items-center gap-2">
           <span class="rounded-full bg-primary-soft px-3 py-1.5 font-mono text-sm font-semibold text-primary">
             Invitation code: {{ group.inviteCode }}
