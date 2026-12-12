@@ -342,6 +342,52 @@ export class GroupwalletsService {
       });
       return { terminated: true };
     });
+    if (!wallet) throw new NotFoundException('Group wallet not found');
+
+    const [contributions, withdrawals] = await Promise.all([
+      this.prisma.transaction.aggregate({
+        where: { groupId: id, type: 'contribution', status: 'success' },
+        _sum: { amount: true },
+      }),
+      this.prisma.transaction.aggregate({
+        where: {
+          groupId: id,
+          type: {
+            in: [
+              'group_cash_out',
+              'group_withdrawal_credit',
+              'group_withdrawal',
+              'withdrawal',
+            ],
+          },
+          status: 'success',
+        },
+        _sum: { amount: true },
+      }),
+    ]);
+
+    return {
+      ...this.withEffectiveApprovals(wallet),
+      ownerName: this.userName(wallet.owner),
+      totalMembers: wallet._count.members,
+      totalContributions: contributions._sum.amount?.toFixed(2) ?? '0.00',
+      totalWithdrawals: withdrawals._sum.amount?.toFixed(2) ?? '0.00',
+      groupTransactions: wallet.transactions.map((transaction) => ({
+        id: transaction.id,
+        type: transaction.type,
+        amount: transaction.amount.toFixed(2),
+        status: transaction.paymentStatus ?? transaction.status,
+        referenceNo: transaction.referenceNo,
+        createdAt: transaction.createdAt,
+        userName: transaction.account
+          ? this.userName(transaction.account.user)
+          : null,
+        purposeOrDescription:
+          transaction.withdrawalRequest?.purpose ??
+          transaction.contribution?.title ??
+          null,
+      })),
+    };
   }
 
   async findOne(id: number, requester: AuthenticatedUser) {
