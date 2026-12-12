@@ -9,6 +9,14 @@ interface CashOutInput {
   amount: number;
   channelCode: 'PH_GCASH' | 'PH_PAYMAYA' | 'PH_BDO' | 'PH_BPI';
   accountHolderName: string;
+  destinationType?: 'NEXUS_ACCOUNT' | 'EXTERNAL';
+  channel?: 'PH_GCASH' | 'PH_PAYMAYA' | 'PH_BDO' | 'PH_BPI';
+  recipientIdentifier?: string;
+  note?: string;
+}
+
+interface WithdrawalConfirmationInput extends CashOutInput {
+  otp: string;
 }
 
 export const useAccountsStore = defineStore('accounts', () => {
@@ -35,18 +43,26 @@ export const useAccountsStore = defineStore('accounts', () => {
     if (!idempotencyKey) {
       throw new Error('Secure UUID generation is not available in this runtime');
     }
-    return await api<PaymentResult>('/accounts/me/cash-in', {
+    return await api<PaymentResult>('/accounts/me/deposit', {
       method: 'POST',
       body: input,
       headers: { 'Idempotency-Key': idempotencyKey },
     });
   }
 
+  async function deposit(input: CashInInput) {
+    return cashIn(input);
+  }
+
   async function syncCashIn(referenceNo: string) {
     return await api<PaymentResult>(
-      `/accounts/me/cash-in/${encodeURIComponent(referenceNo)}/sync`,
+      `/accounts/me/deposit/${encodeURIComponent(referenceNo)}/sync`,
       { method: 'POST' },
     );
+  }
+
+  async function syncDeposit(referenceNo: string) {
+    return syncCashIn(referenceNo);
   }
 
   async function cashOut(accountId: number, input: CashOutInput) {
@@ -54,7 +70,36 @@ export const useAccountsStore = defineStore('accounts', () => {
     if (!idempotencyKey) {
       throw new Error('Secure UUID generation is not available in this runtime');
     }
-    return await api<PaymentResult>(`/accounts/${accountId}/cash-out`, {
+
+    return await api<PaymentResult>(`/accounts/${accountId}/withdraw`, {
+      method: 'POST',
+      body: input,
+      headers: { 'Idempotency-Key': idempotencyKey },
+    });
+  }
+
+  async function withdraw(accountId: number, input: CashOutInput) {
+    const idempotencyKey = globalThis.crypto?.randomUUID?.();
+    if (!idempotencyKey) throw new Error('Secure UUID generation is not available in this runtime');
+    return await api<PaymentResult>(`/accounts/${accountId}/withdraw`, {
+      method: 'POST',
+      body: input,
+      headers: { 'Idempotency-Key': idempotencyKey },
+    });
+  }
+
+  async function requestWithdrawalOtp(accountId: number | null, input: CashOutInput) {
+    const path = accountId ? `/accounts/${accountId}/withdraw/otp` : '/accounts/me/withdraw/otp';
+    return await api<{ message: string; expiresAt: string; devOtp?: string }>(path, {
+      method: 'POST',
+      body: input,
+    });
+  }
+
+  async function confirmWithdrawal(accountId: number, input: WithdrawalConfirmationInput) {
+    const idempotencyKey = globalThis.crypto?.randomUUID?.();
+    if (!idempotencyKey) throw new Error('Secure UUID generation is not available in this runtime');
+    return await api<PaymentResult>(`/accounts/${accountId}/withdraw`, {
       method: 'POST',
       body: input,
       headers: { 'Idempotency-Key': idempotencyKey },
@@ -63,9 +108,13 @@ export const useAccountsStore = defineStore('accounts', () => {
 
   async function reconcileCashOuts() {
     return await api<{ reconciled: number; pending: number; sandboxAutoSettle: boolean }>(
-      '/accounts/me/cash-out/reconcile',
+      '/accounts/me/withdraw/reconcile',
       { method: 'POST' },
     );
+  }
+
+  async function reconcileWithdrawals() {
+    return reconcileCashOuts();
   }
 
   return {
@@ -74,8 +123,14 @@ export const useAccountsStore = defineStore('accounts', () => {
     loading,
     fetchAccounts,
     cashIn,
+    deposit,
     syncCashIn,
+    syncDeposit,
     cashOut,
+    withdraw,
+    requestWithdrawalOtp,
+    confirmWithdrawal,
     reconcileCashOuts,
+    reconcileWithdrawals,
   };
 });

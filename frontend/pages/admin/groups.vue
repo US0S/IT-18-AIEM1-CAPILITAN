@@ -5,6 +5,7 @@ definePageMeta({ middleware: 'admin' });
 
 const PAGE_SIZE = 15;
 const admin = useAdminStore();
+const { downloadGroupWalletReceipt } = useReceiptDownload();
 const loading = ref(true);
 const errorMessage = ref('');
 const selectedGroup = ref<AdminGroupOverview | null>(null);
@@ -199,7 +200,17 @@ onMounted(load);
             <p class="text-xs font-bold uppercase tracking-[0.15em] text-primary">Administrator inspection</p>
             <h2 id="admin-group-title" class="mt-1 text-2xl font-bold text-navy">{{ selectedGroup?.name || 'Group wallet' }}</h2>
           </div>
-          <button class="btn btn-secondary" type="button" @click="closeDetails">Close</button>
+          <div class="flex gap-2">
+            <button
+              v-if="selectedGroup"
+              class="button-primary"
+              type="button"
+              @click="downloadGroupWalletReceipt(selectedGroup)"
+            >
+              Download Receipt
+            </button>
+            <button class="btn btn-secondary" type="button" @click="closeDetails">Close</button>
+          </div>
         </header>
         <p v-if="detailsLoading" class="py-8 text-slate-600">Loading wallet details…</p>
         <p v-else-if="detailsError" class="mt-5 rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">

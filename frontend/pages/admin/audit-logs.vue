@@ -92,7 +92,10 @@ onMounted(load);
       <div>
         <p class="mb-2 text-xs font-bold uppercase tracking-[0.2em] text-primary">Administration</p>
         <h1 class="text-3xl font-bold text-navy sm:text-4xl">Audit logs</h1>
-        <p class="mt-2 text-sm text-slate-600">A readable, immutable trail of account and financial activity.</p>
+        <p class="mt-2 text-sm text-slate-600">
+          A readable, immutable trail of account and financial activity. Password reset requests and completions appear here as
+          <strong>Password Reset Requested</strong> and <strong>Password Reset Completed</strong>.
+        </p>
       </div>
       <button class="btn btn-secondary" :disabled="loading" type="button" @click="load">
         {{ loading ? 'Refreshing…' : 'Refresh logs' }}

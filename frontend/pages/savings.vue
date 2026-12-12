@@ -11,11 +11,65 @@ const amountByVault = reactive<Record<number, string>>({});
 const accountId = ref<number | null>(null);
 const loading = ref(true);
 const submitting = ref(false);
-const accruingVaultId = ref<number | null>(null);
 const errorMessage = ref('');
 const successMessage = ref('');
+const savingsUnlocked = ref(false);
+const savingsPassword = ref('');
+const savingsOtp = ref('');
+const savingsDevOtp = ref('');
+const savingsOtpRequested = ref(false);
+const savingsToken = ref('');
 
-const annualMultiplier = 0.000625;
+function getSavingsToken() {
+  if (!savingsToken.value) savingsToken.value = window.sessionStorage.getItem('nexusbank_savings_access') ?? '';
+  return savingsToken.value;
+}
+
+async function requestSavingsOtp() {
+  submitting.value = true;
+  errorMessage.value = '';
+  successMessage.value = '';
+  try {
+    const result = await api<{
+      sent: boolean;
+      message: string;
+      expiresInSeconds: number;
+      devOtp?: string;
+    }>('/savingsvaults/unlock/otp', {
+      method: 'POST',
+      body: { password: savingsPassword.value },
+    });
+    savingsOtpRequested.value = true;
+    savingsDevOtp.value = result.devOtp ?? '';
+    successMessage.value = result.message;
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : 'Could not request a savings verification code.';
+  } finally {
+    submitting.value = false;
+  }
+}
+
+async function verifySavingsOtp() {
+  submitting.value = true;
+  errorMessage.value = '';
+  try {
+    const result = await api<{ savingsAccessToken: string; expiresInSeconds: number }>(
+      '/savingsvaults/unlock/verify',
+      { method: 'POST', body: { otp: savingsOtp.value.trim() } },
+    );
+    savingsToken.value = result.savingsAccessToken;
+    window.sessionStorage.setItem('nexusbank_savings_access', result.savingsAccessToken);
+    savingsUnlocked.value = true;
+    savingsOtpRequested.value = false;
+    successMessage.value = 'Savings vault access verified.';
+    await load();
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : 'Could not verify savings access.';
+  } finally {
+    submitting.value = false;
+  }
+}
+
 const maxActiveVaults = 3;
 const activeVaults = computed(() =>
   vaults.value.filter((vault) => vault.status.toLowerCase() === 'active'),
@@ -28,19 +82,26 @@ const totalSavings = computed(() =>
 );
 
 function estimatedAnnualYield(vault: SavingsVault) {
-  return Number(vault.balance) * annualMultiplier;
+  return Number(vault.balance) * Number(vault.interestRate) / 100;
 }
 
 async function load() {
+  const token = getSavingsToken();
+  if (!token) {
+    loading.value = false;
+    savingsUnlocked.value = false;
+    return;
+  }
   loading.value = true;
   errorMessage.value = '';
   try {
     const [data] = await Promise.all([
-      api<SavingsVault[]>('/savingsvaults'),
+      api<SavingsVault[]>('/savingsvaults', { headers: { 'X-Savings-Token': token } }),
       accounts.fetchAccounts(),
     ]);
     vaults.value = data;
     accountId.value = accounts.activeAccount?.id ?? null;
+    savingsUnlocked.value = true;
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : 'Could not load savings vaults.';
   } finally {
@@ -56,6 +117,7 @@ async function createVault() {
     await api<SavingsVault>('/savingsvaults', {
       method: 'POST',
       body: { name: name.value.trim() },
+      headers: { 'X-Savings-Token': getSavingsToken() },
     });
     name.value = '';
     successMessage.value = 'Savings vault created.';
@@ -79,6 +141,7 @@ async function moveFunds(vault: SavingsVault, direction: 'deposit' | 'withdraw')
     await api(`/savingsvaults/${vault.id}/${direction}`, {
       method: 'POST',
       body: { accountId: accountId.value, amount: Number(amountByVault[vault.id]) },
+      headers: { 'X-Savings-Token': getSavingsToken() },
     });
     amountByVault[vault.id] = '';
     successMessage.value = direction === 'deposit'
@@ -92,39 +155,14 @@ async function moveFunds(vault: SavingsVault, direction: 'deposit' | 'withdraw')
   }
 }
 
-async function accrueInterest(vault: SavingsVault, simulateDays?: number) {
-  if (vault.status !== 'active' || Number(vault.balance) <= 0) return;
-  submitting.value = true;
-  accruingVaultId.value = vault.id;
-  errorMessage.value = '';
-  successMessage.value = '';
-  try {
-    const result = await api<{
-      transactionId: number | null;
-      interestEarned: string;
-      daysAccrued: number | null;
-      vault: SavingsVault;
-    }>(`/savingsvaults/${vault.id}/accrue-interest`, {
-      method: 'POST',
-      body: simulateDays === undefined ? {} : { simulateDays },
-    });
-    await load();
-    successMessage.value = Number(result.interestEarned) > 0
-      ? `${formatPhp(result.interestEarned)} interest credited to ${vault.name}.`
-      : 'No full day has elapsed since the last accrual; no interest was credited.';
-  } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : 'Could not accrue interest.';
-  } finally {
-    submitting.value = false;
-    accruingVaultId.value = null;
-  }
-}
-
 async function closeVault(vault: SavingsVault) {
   errorMessage.value = '';
   successMessage.value = '';
   try {
-    await api(`/savingsvaults/${vault.id}`, { method: 'DELETE' });
+    await api(`/savingsvaults/${vault.id}`, {
+      method: 'DELETE',
+      headers: { 'X-Savings-Token': getSavingsToken() },
+    });
     successMessage.value = 'Savings vault closed.';
     await load();
   } catch (error) {
@@ -137,6 +175,42 @@ onMounted(load);
 
 <template>
   <section class="mx-auto max-w-6xl">
+    <NuxtLink
+      class="mb-5 inline-flex items-center gap-2 text-sm font-semibold text-primary"
+      to="/dashboard"
+    >
+      <span aria-hidden="true">←</span>
+      Back to Dashboard
+    </NuxtLink>
+    <article v-if="!savingsUnlocked" class="panel mx-auto max-w-xl p-6">
+      <p class="mb-2 text-xs font-bold uppercase tracking-[0.2em] text-primary">Security verification</p>
+      <h1 class="text-2xl font-bold text-navy">Verify Identity to Enter Savings Vaults</h1>
+      <form v-if="!savingsOtpRequested" class="mt-5 space-y-4" @submit.prevent="requestSavingsOtp">
+        <label class="block space-y-2 text-sm font-semibold text-navy">
+          Account Password
+          <input v-model="savingsPassword" class="field" autocomplete="current-password" required type="password">
+        </label>
+        <p v-if="errorMessage" class="rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">{{ errorMessage }}</p>
+        <button class="button-primary w-full" :disabled="submitting" type="submit">
+          {{ submitting ? 'Sending code…' : 'Request Savings OTP' }}
+        </button>
+      </form>
+      <form v-else class="mt-5 space-y-4" @submit.prevent="verifySavingsOtp">
+        <p class="rounded-xl bg-green-50 p-3 text-sm text-green-800" role="status">A 6-digit verification code has been sent.</p>
+        <p v-if="savingsDevOtp" class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">
+          Development OTP: <strong>{{ savingsDevOtp }}</strong>
+        </p>
+        <label class="block space-y-2 text-sm font-semibold text-navy">
+          6-digit verification code
+          <input v-model.trim="savingsOtp" class="field" autocomplete="one-time-code" inputmode="numeric" maxlength="6" minlength="6" pattern="[0-9]{6}" required>
+        </label>
+        <p v-if="errorMessage" class="rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">{{ errorMessage }}</p>
+        <button class="button-primary w-full" :disabled="submitting" type="submit">
+          {{ submitting ? 'Verifying…' : 'Verify & Enter Savings' }}
+        </button>
+      </form>
+    </article>
+    <template v-else>
     <header class="mb-7">
       <p class="mb-2 text-xs font-bold uppercase tracking-[0.2em] text-primary">Personal savings</p>
       <h1 class="text-3xl font-bold text-navy sm:text-4xl">Savings Vaults</h1>
@@ -214,26 +288,9 @@ onMounted(load);
           <button class="btn btn-secondary" :disabled="submitting || vault.status !== 'active'" type="button" @click="moveFunds(vault, 'withdraw')">Withdraw</button>
           <button class="text-sm font-semibold text-red-700" :disabled="Number(vault.balance) > 0" type="button" @click="closeVault(vault)">Close vault</button>
         </div>
-        <div class="mt-4 flex flex-wrap gap-2 border-t border-slate-200 pt-4">
-          <button
-            class="btn"
-            :disabled="submitting || vault.status !== 'active' || Number(vault.balance) <= 0"
-            type="button"
-            @click="accrueInterest(vault)"
-          >
-            {{ submitting && accruingVaultId === vault.id ? 'Accruing…' : 'Accrue Interest' }}
-          </button>
-          <button
-            class="btn btn-secondary"
-            :disabled="submitting || vault.status !== 'active' || Number(vault.balance) <= 0"
-            type="button"
-            @click="accrueInterest(vault, 365)"
-          >
-            Simulate 1-Year Interest
-          </button>
-        </div>
       </article>
     </div>
     <p v-else class="panel p-8 text-center text-slate-600">You have not created a savings vault yet.</p>
+    </template>
   </section>
 </template>

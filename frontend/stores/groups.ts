@@ -6,6 +6,20 @@ interface CreateGroupInput {
   approvalsRequired: number;
 }
 
+function normalizeGroup(group: GroupWallet): GroupWallet {
+  const members = Array.isArray(group.members) ? group.members : [];
+  const configuredApprovalsRequired =
+    group.configuredApprovalsRequired ?? group.approvalsRequired;
+
+  return {
+    ...group,
+    members,
+    configuredApprovalsRequired,
+    approvalsRequired: Math.min(configuredApprovalsRequired, members.length),
+    totalMembers: group.totalMembers ?? members.length,
+  };
+}
+
 interface CreateDueInput {
   groupId: number;
   title: string;
@@ -23,7 +37,8 @@ export const useGroupsStore = defineStore('groups', () => {
   async function fetchGroups() {
     loading.value = true;
     try {
-      groups.value = await api<GroupWallet[]>('/groupwallets');
+      const fetched = await api<GroupWallet[]>('/groupwallets');
+      groups.value = fetched.map(normalizeGroup);
       return groups.value;
     } finally {
       loading.value = false;
@@ -31,7 +46,8 @@ export const useGroupsStore = defineStore('groups', () => {
   }
 
   async function fetchGroup(id: number) {
-    return await api<GroupWallet>(`/groupwallets/${id}`);
+    const group = await api<GroupWallet>(`/groupwallets/${id}`);
+    return normalizeGroup(group);
   }
 
   async function createGroup(input: CreateGroupInput) {
@@ -42,15 +58,17 @@ export const useGroupsStore = defineStore('groups', () => {
       method: 'POST',
       body: { ...input, ownerId: user.id, inviteCode },
     });
-    groups.value = [...groups.value, group];
-    return group;
+    const normalized = normalizeGroup(group);
+    groups.value = [...groups.value, normalized];
+    return normalized;
   }
 
   async function joinGroup(inviteCode: string) {
-    return await api<GroupWallet>('/groupmembers/join', {
+    const group = await api<GroupWallet>('/groupmembers/join', {
       method: 'POST',
       body: { inviteCode: inviteCode.trim() },
     });
+    return normalizeGroup(group);
   }
 
   async function fetchDues() {

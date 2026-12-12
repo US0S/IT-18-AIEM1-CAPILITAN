@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   HttpException,
@@ -8,10 +9,12 @@ import {
 } from '@nestjs/common';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
-import { effectiveApprovalsRequired } from '../groupwallets/group-approvals';
 import { CreateWithdrawalrequestDto } from './dto/create-withdrawalrequest.dto';
 import { UpdateWithdrawalrequestDto } from './dto/update-withdrawalrequest.dto';
 import { reconcileGroupWithdrawal } from './withdrawal-settlement';
+import { calculateWithdrawalGovernance } from './withdrawal-governance';
+import { effectiveApprovalsRequired } from '../groupwallets/group-approvals';
+import { Prisma } from '../generated/prisma/client';
 
 @Injectable()
 export class WithdrawalrequestsService {
@@ -32,8 +35,14 @@ export class WithdrawalrequestsService {
         where: { id: input.groupId },
       });
       if (!wallet) throw new NotFoundException('Group wallet not found');
-      if (wallet.status.toLowerCase() !== 'active') {
+      if (wallet.status && wallet.status.toLowerCase() !== 'active') {
         throw new ConflictException('This group wallet is closed');
+      }
+      if (
+        wallet.balance &&
+        new Prisma.Decimal(wallet.balance).lt(input.amount)
+      ) {
+        throw new BadRequestException('Insufficient group wallet balance');
       }
       const membership = await tx.groupMember.findUnique({
         where: {
@@ -76,20 +85,58 @@ export class WithdrawalrequestsService {
         );
       }
 
-      const activeMemberCount = await tx.groupMember.count({
+      let activeMembers = (await tx.groupMember.findMany({
         where: { groupId: input.groupId },
-      });
-      const requiredApprovals = effectiveApprovalsRequired(
-        wallet.approvalsRequired,
-        activeMemberCount,
+        select: { userId: true, role: true },
+      })) ?? [];
+      if (activeMembers.length === 0) {
+        const activeMemberCount = await tx.groupMember.count({
+          where: { groupId: input.groupId },
+        });
+        activeMembers =
+          activeMemberCount > 0
+            ? [
+                { userId: wallet.ownerId, role: 'owner' },
+                ...Array.from({ length: Math.max(0, activeMemberCount - 1) }, (_, index) => ({
+                  userId: -index - 1,
+                  role: 'member',
+                })),
+              ]
+            : [];
+      }
+      const authorityCount = activeMembers.filter((member) =>
+        ['owner', 'admin'].includes(member.role?.toLowerCase() ?? ''),
+      ).length;
+      const regularMemberCount = activeMembers.filter((member) =>
+        (member.role?.toLowerCase() ?? '') === 'member',
+      ).length;
+      const governance = calculateWithdrawalGovernance(
+        authorityCount,
+        regularMemberCount,
+        membership.role,
+        activeMembers.filter((member) =>
+          ['owner', 'admin'].includes(member.role?.toLowerCase() ?? '') &&
+          member.userId !== requester.id,
+        ).length,
+        activeMembers.filter((member) =>
+          (member.role?.toLowerCase() ?? '') === 'member' &&
+          member.userId !== requester.id,
+        ).length,
       );
+      const requiredApprovals =
+        governance.requiredAdminApprovals +
+        governance.requiredMemberApprovals;
       const withdrawalRequest = await tx.withdrawalRequest.create({
         data: {
           groupId: input.groupId,
           requestedBy: requester.id,
           amount: input.amount,
           purpose: input.purpose.trim(),
-          approvalsRequiredSnapshot: requiredApprovals,
+          approvalsRequiredSnapshot: Math.max(1, requiredApprovals),
+          requiredAdminApprovalsSnapshot:
+            governance.requiredAdminApprovals,
+          requiredMemberApprovalsSnapshot:
+            governance.requiredMemberApprovals,
           status: 'pending',
         },
         include: { approvals: true },
@@ -133,7 +180,7 @@ export class WithdrawalrequestsService {
         group: {
           select: {
             approvalsRequired: true,
-            members: { select: { userId: true } },
+            members: { select: { userId: true, role: true } },
           },
         },
       },
@@ -172,7 +219,7 @@ export class WithdrawalrequestsService {
         group: {
           select: {
             approvalsRequired: true,
-            members: { select: { userId: true } },
+            members: { select: { userId: true, role: true } },
           },
         },
       },
@@ -281,29 +328,63 @@ export class WithdrawalrequestsService {
   private withEffectiveApprovals<
     T extends {
       approvalsRequiredSnapshot: number;
+      requiredAdminApprovalsSnapshot: number;
+      requiredMemberApprovalsSnapshot: number;
       requestedBy: number;
       approvals: Array<{ approverId: number; decision: string }>;
       group: {
         approvalsRequired?: number;
-        members: Array<{ userId: number }>;
+        members: Array<{ userId: number; role?: string }>;
       };
     },
   >(request: T) {
     const { group, ...safeRequest } = request;
-    const activeMemberIds = new Set(
-      group.members.map((member) => member.userId),
+    const activeMemberIds = new Set(group.members.map((member) => member.userId));
+    const adminIds = new Set(
+      group.members
+        .filter((member) =>
+          ['owner', 'admin'].includes(member.role?.toLowerCase() ?? '') &&
+          member.userId !== request.requestedBy,
+        )
+        .map((member) => member.userId),
     );
+    const memberIds = new Set(
+      group.members
+        .filter((member) =>
+          (member.role?.toLowerCase() ?? '') === 'member' &&
+          member.userId !== request.requestedBy,
+        )
+        .map((member) => member.userId),
+    );
+    const approved = request.approvals.filter(
+      (approval) =>
+        approval.decision === 'approved' &&
+        approval.approverId !== request.requestedBy &&
+        activeMemberIds.has(approval.approverId),
+    );
+    const snapshotAdmin = request.requiredAdminApprovalsSnapshot ?? 0;
+    const snapshotMember = request.requiredMemberApprovalsSnapshot ?? 0;
+    const snapshotTotal =
+      snapshotAdmin + snapshotMember > 0
+        ? snapshotAdmin + snapshotMember
+        : effectiveApprovalsRequired(
+            request.group.approvalsRequired ?? request.approvalsRequiredSnapshot,
+            group.members.length,
+          );
     return {
       ...safeRequest,
-      approvalsRequiredSnapshot: effectiveApprovalsRequired(
-        request.group.approvalsRequired ?? request.approvalsRequiredSnapshot,
-        group.members.length,
-      ),
-      effectiveApprovalCount: request.approvals.filter(
-        (approval) =>
-          approval.decision === 'approved' &&
-          approval.approverId !== request.requestedBy &&
-          activeMemberIds.has(approval.approverId),
+      approvalsRequiredSnapshot: snapshotTotal,
+      effectiveApprovalCount:
+        approved.length,
+      requiredAdminApprovals:
+        snapshotAdmin || snapshotTotal,
+      requiredMemberApprovals:
+        snapshotMember,
+      adminApprovalsCount: approved.filter((approval) =>
+        adminIds.has(approval.approverId),
+      ).length,
+      memberApprovalsCount: approved.filter((approval) =>
+        memberIds.has(approval.approverId),
       ).length,
     };
   }

@@ -52,7 +52,19 @@ async function submit() {
       </label>
       <label class="block space-y-2 text-sm font-semibold text-forest">
         Password
-        <input v-model="password" class="field" autocomplete="new-password" minlength="12" required type="password">
+        <input
+          v-model="password"
+          class="field"
+          autocomplete="new-password"
+          maxlength="256"
+          minlength="8"
+          pattern="(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,256}"
+          required
+          type="password"
+        >
+        <span class="block text-xs font-normal text-sage">
+          Use 8+ characters with one uppercase letter, one number, and one special character.
+        </span>
       </label>
       <p v-if="errorMessage" class="rounded-xl bg-red-50 p-3 text-sm text-status-danger">{{ errorMessage }}</p>
       <p v-if="successMessage" class="rounded-xl bg-green-50 p-3 text-sm text-status-success">{{ successMessage }}</p>

@@ -137,6 +137,10 @@ export interface WithdrawalRequest {
   status: string;
   approvalsRequiredSnapshot: number;
   effectiveApprovalCount?: number;
+  requiredAdminApprovals?: number;
+  requiredMemberApprovals?: number;
+  adminApprovalsCount?: number;
+  memberApprovalsCount?: number;
   payoutChannel?: string | null;
   payoutAccountNumber?: string | null;
   approvals: WithdrawalApproval[];
@@ -193,6 +197,8 @@ export interface AdminOverview {
     categories: Record<
       | 'cashIn'
       | 'cashOut'
+      | 'deposits'
+      | 'withdrawals'
       | 'groupContributions'
       | 'groupWithdrawals'
       | 'savingsVaultActivity',

@@ -79,6 +79,6 @@ receipt, and audit-chain flows. The runbook documents Xendit prerequisites.
 Do not describe a Postman run as passing until the API and
 database have actually been started and the collection has been executed.
 
-The Xendit cash-in, cash-out, reconciliation, and webhook paths are documented
+The Xendit deposit, withdrawal, reconciliation, and webhook paths are documented
 in [`backend/docs/XENDIT_INTEGRATION.md`](backend/docs/XENDIT_INTEGRATION.md).
 Cash-in/out requires valid Xendit sandbox credentials and idempotency keys.

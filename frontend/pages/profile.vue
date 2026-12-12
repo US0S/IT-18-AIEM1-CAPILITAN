@@ -14,6 +14,7 @@ interface ProfileForm {
 }
 
 interface ProfileResponse {
+  email: string;
   nickname: string | null;
   firstName: string | null;
   lastName: string | null;
@@ -71,6 +72,15 @@ const passwordSuccess = ref('');
 const deactivationPassword = ref('');
 const deactivationError = ref('');
 const deactivating = ref(false);
+const emailAddress = ref('');
+const emailChangePassword = ref('');
+const emailChangeNewEmail = ref('');
+const emailChangeOtp = ref('');
+const emailChangeOtpRequested = ref(false);
+const emailChangeDevOtp = ref('');
+const emailChangeError = ref('');
+const emailChangeSuccess = ref('');
+const changingEmail = ref(false);
 
 const pageTitle = computed(() =>
   hasSavedCompleteProfile.value ? 'Profile' : 'Complete your profile',
@@ -87,6 +97,7 @@ function normalizePhilippinePhone(value: string) {
 }
 
 function setProfile(data: ProfileResponse) {
+  emailAddress.value = data.email ?? auth.user?.email ?? '';
   Object.assign(profile, {
     nickname: data.nickname ?? '',
     firstName: data.firstName ?? '',
@@ -241,6 +252,67 @@ async function changePassword() {
       error instanceof Error ? error.message : 'Could not change your password.';
   } finally {
     changingPassword.value = false;
+  }
+}
+
+async function requestEmailChangeOtp() {
+  emailChangeError.value = '';
+  emailChangeSuccess.value = '';
+  changingEmail.value = true;
+  try {
+    const result = await api<{
+      sent: boolean;
+      message: string;
+      expiresInSeconds: number;
+      devOtp?: string;
+    }>('/users/me/change-email/otp', {
+      method: 'POST',
+      body: {
+        currentPassword: emailChangePassword.value,
+        newEmail: emailChangeNewEmail.value,
+      },
+    });
+    emailChangeOtpRequested.value = true;
+    emailChangeDevOtp.value = result.devOtp ?? '';
+    emailChangeSuccess.value = result.message;
+  } catch (error) {
+    emailChangeError.value =
+      error instanceof Error ? error.message : 'Could not request the email change code.';
+  } finally {
+    changingEmail.value = false;
+  }
+}
+
+async function confirmEmailChange() {
+  emailChangeError.value = '';
+  emailChangeSuccess.value = '';
+  changingEmail.value = true;
+  try {
+    const result = await api<{
+      user: { id: number; email: string; [key: string]: unknown };
+      accessToken: string;
+    }>('/users/me/change-email', {
+      method: 'PATCH',
+      body: {
+        currentPassword: emailChangePassword.value,
+        newEmail: emailChangeNewEmail.value,
+        otp: emailChangeOtp.value.trim(),
+      },
+    });
+    emailAddress.value = result.user.email;
+    auth.token = result.accessToken;
+    if (auth.user) auth.user = { ...auth.user, email: result.user.email };
+    emailChangeOtpRequested.value = false;
+    emailChangePassword.value = '';
+    emailChangeNewEmail.value = '';
+    emailChangeOtp.value = '';
+    emailChangeDevOtp.value = '';
+    emailChangeSuccess.value = 'Email address updated successfully.';
+  } catch (error) {
+    emailChangeError.value =
+      error instanceof Error ? error.message : 'Could not change the email address.';
+  } finally {
+    changingEmail.value = false;
   }
 }
 
@@ -456,6 +528,10 @@ onMounted(loadProfile);
           <dd class="mt-1 capitalize text-navy">{{ auth.user?.role }}</dd>
         </div>
         <div>
+          <dt class="text-xs font-bold uppercase tracking-wide text-slate-500">Email</dt>
+          <dd class="mt-1 break-all text-navy">{{ emailAddress }}</dd>
+        </div>
+        <div>
           <dt class="text-xs font-bold uppercase tracking-wide text-slate-500">Nickname</dt>
           <dd class="mt-1 text-navy">{{ profile.nickname || 'Not provided' }}</dd>
         </div>
@@ -567,6 +643,45 @@ onMounted(loadProfile);
             {{ changingPassword ? 'Changing…' : 'Change password' }}
           </button>
         </div>
+      </form>
+    </section>
+
+    <section
+      v-if="hasSavedCompleteProfile && !loading && !editing"
+      class="panel mt-6 space-y-4 p-6"
+    >
+      <header>
+        <h2 class="text-xl font-bold text-navy">Change Email</h2>
+        <p class="mt-1 text-sm text-slate-600">Verify your password and a 6-digit code before changing the email on this account.</p>
+      </header>
+      <p v-if="emailChangeError" class="rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">{{ emailChangeError }}</p>
+      <p v-if="emailChangeSuccess" class="rounded-lg bg-green-50 p-3 text-sm text-green-800" role="status">{{ emailChangeSuccess }}</p>
+      <form v-if="!emailChangeOtpRequested" class="grid gap-4 sm:grid-cols-2" @submit.prevent="requestEmailChangeOtp">
+        <label class="block space-y-2 text-sm font-semibold text-navy">
+          New Email Address
+          <input v-model.trim="emailChangeNewEmail" class="field" autocomplete="email" required type="email">
+        </label>
+        <label class="block space-y-2 text-sm font-semibold text-navy">
+          Current Password
+          <input v-model="emailChangePassword" class="field" autocomplete="current-password" maxlength="256" required type="password">
+        </label>
+        <div class="sm:col-span-2">
+          <button class="button-primary" :disabled="changingEmail" type="submit">
+            {{ changingEmail ? 'Sending code…' : 'Request Email Change OTP' }}
+          </button>
+        </div>
+      </form>
+      <form v-else class="space-y-4" @submit.prevent="confirmEmailChange">
+        <p v-if="emailChangeDevOtp" class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">
+          Development OTP: <strong>{{ emailChangeDevOtp }}</strong>
+        </p>
+        <label class="block space-y-2 text-sm font-semibold text-navy">
+          6-digit verification code
+          <input v-model.trim="emailChangeOtp" class="field" autocomplete="one-time-code" inputmode="numeric" maxlength="6" minlength="6" pattern="[0-9]{6}" required>
+        </label>
+        <button class="button-primary" :disabled="changingEmail" type="submit">
+          {{ changingEmail ? 'Changing…' : 'Confirm Email Change' }}
+        </button>
       </form>
     </section>
 

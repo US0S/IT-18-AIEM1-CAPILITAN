@@ -27,6 +27,14 @@ const pageNumbers = computed(() =>
   Array.from({ length: totalPages.value }, (_, index) => index + 1),
 );
 
+watch(
+  [() => props.currentPage, totalPages],
+  ([currentPage, pages]) => {
+    if (currentPage > pages) emit('page-change', pages);
+  },
+  { immediate: true },
+);
+
 function goToPage(page: number) {
   emit('page-change', Math.min(Math.max(page, 1), totalPages.value));
 }

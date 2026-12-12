@@ -144,7 +144,7 @@ onMounted(load);
         <p class="mt-4 text-sm text-slate-600">Group balance</p>
         <p class="text-2xl font-bold text-navy">{{ formatPhp(group.balance) }}</p>
         <p class="mt-3 text-xs text-slate-500">Invite code: {{ group.inviteCode }}</p>
-        <p class="mt-1 text-xs text-slate-500">{{ group.members.length }} member(s) · {{ group.approvalsRequired }} approval(s) required</p>
+        <p class="mt-1 text-xs text-slate-500">{{ group.totalMembers ?? group.members.length }} member(s) · {{ group.approvalsRequired }} approval(s) required</p>
       </NuxtLink>
     </div>
     <p v-else class="panel p-8 text-center text-slate-600">No group wallets are linked to this account yet.</p>

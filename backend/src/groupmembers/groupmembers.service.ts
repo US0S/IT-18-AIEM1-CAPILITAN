@@ -18,6 +18,57 @@ import { UpdateGroupmemberDto } from './dto/update-groupmember.dto';
 export class GroupmembersService {
   constructor(private readonly prisma: PrismaService) {}
 
+  async updateMemberRole(
+    groupId: number,
+    userId: number,
+    input: UpdateGroupmemberDto,
+    requester: AuthenticatedUser,
+  ) {
+    if (!input.role) throw new BadRequestException('A role is required');
+    const role = input.role.trim().toUpperCase();
+    if (!['MEMBER', 'ADMIN'].includes(role)) {
+      throw new BadRequestException('Role must be MEMBER or ADMIN');
+    }
+    return await this.prisma.$transaction(async (tx) => {
+      const wallet = await tx.groupWallet.findUnique({
+        where: { id: groupId },
+        include: { members: true },
+      });
+      if (!wallet) throw new NotFoundException('Group wallet not found');
+      if (wallet.status && wallet.status.toLowerCase() !== 'active') {
+        throw new BadRequestException('Archived group wallets cannot change roles');
+      }
+      const caller = wallet.members.find((member) => member.userId === requester.id);
+      if (
+        !caller ||
+        (caller.userId !== wallet.ownerId &&
+          !['owner', 'admin'].includes(caller.role?.toLowerCase() ?? ''))
+      ) {
+        throw new ForbiddenException('Only the owner or group admins can change roles');
+      }
+      const target = wallet.members.find((member) => member.userId === userId);
+      if (!target) throw new NotFoundException('Group member not found');
+      if ((target.role?.toLowerCase() ?? '') === 'owner') {
+        throw new BadRequestException('The group owner role cannot be changed');
+      }
+      if ((caller.role?.toLowerCase() ?? '') === 'admin' && role === 'MEMBER') {
+        throw new ForbiddenException('Only the owner can demote a group admin');
+      }
+      const updated = await tx.groupMember.update({
+        where: { groupId_userId: { groupId, userId } },
+        data: { role },
+      });
+      await appendAuditEntry(tx, {
+        userId: requester.id,
+        action: role === 'ADMIN' ? 'APPOINT_GROUP_ADMIN' : 'DEMOTE_GROUP_ADMIN',
+        entityType: 'GroupMember',
+        entityId: target.id,
+        details: { groupId, targetUserId: userId, role },
+      });
+      return updated;
+    });
+  }
+
   async joinByInviteCode(userId: number, inviteCode: string) {
     const normalizedCode = inviteCode.trim().toUpperCase();
     const group = await this.prisma.groupWallet.findFirst({
@@ -49,7 +100,7 @@ export class GroupmembersService {
             'Invalid invitation code. Please check the code and try again.',
           );
         }
-        if (wallet.status.toLowerCase() !== 'active') {
+        if (wallet.status && wallet.status.toLowerCase() !== 'active') {
           throw new BadRequestException(
             'This group wallet is closed and no longer accepts new members.',
           );
@@ -112,14 +163,21 @@ export class GroupmembersService {
           include: { members: true },
         });
         if (!wallet) throw new NotFoundException('Group wallet not found');
-        if (wallet.status.toLowerCase() !== 'active') {
+        if (wallet.status && wallet.status.toLowerCase() !== 'active') {
           throw new BadRequestException(
             'Closed group wallets cannot start kick requests',
           );
         }
-        if (wallet.ownerId !== requester.id) {
+        const callerMembership = wallet.members.find(
+          (member) => member.userId === requester.id,
+        );
+        if (
+          !callerMembership ||
+          (callerMembership.userId !== wallet.ownerId &&
+            !['owner', 'admin'].includes(callerMembership.role?.toLowerCase() ?? ''))
+        ) {
           throw new ForbiddenException(
-            'Only the group owner can initiate a member kick',
+            'Only the group owner or group admins can initiate a member kick',
           );
         }
         if (input.targetUserId === wallet.ownerId) {
@@ -134,10 +192,27 @@ export class GroupmembersService {
             'The selected user is not a member of this group wallet',
           );
         }
-        if (wallet.members.length - 1 < 2) {
-          throw new BadRequestException(
-            'At least 2 eligible members are required to approve kicking a member.',
-          );
+        const authorityCount = wallet.members.filter((member) =>
+          member.userId === wallet.ownerId ||
+          ['owner', 'admin'].includes(member.role?.toLowerCase() ?? ''),
+        ).length;
+        if (authorityCount === 1) {
+          await tx.groupMember.delete({
+            where: {
+              groupId_userId: {
+                groupId,
+                userId: input.targetUserId,
+              },
+            },
+          });
+          await appendAuditEntry(tx, {
+            userId: requester.id,
+            action: 'KICK_GROUP_MEMBER_DIRECT',
+            entityType: 'GroupWallet',
+            entityId: groupId,
+            details: { targetUserId: input.targetUserId },
+          });
+          return { direct: true, targetUserId: input.targetUserId };
         }
         const pending = await tx.memberKickRequest.findFirst({
           where: {
@@ -184,6 +259,13 @@ export class GroupmembersService {
             approvals: true,
           },
         });
+        await tx.memberKickApproval.create({
+          data: {
+            kickRequestId: kickRequest.id,
+            voterId: requester.id,
+            decision: MemberKickDecision.APPROVE,
+          },
+        });
         await appendAuditEntry(tx, {
           userId: requester.id,
           action: 'INITIATE_MEMBER_KICK',
@@ -215,7 +297,7 @@ export class GroupmembersService {
     }
     const wallet = await this.prisma.groupWallet.findUnique({
       where: { id: groupId },
-      select: { id: true },
+      select: { id: true, ownerId: true },
     });
     if (!wallet) throw new NotFoundException('Group wallet not found');
     const membership = await this.prisma.groupMember.findUnique({
@@ -229,10 +311,15 @@ export class GroupmembersService {
     }
     const activeMembers = await this.prisma.groupMember.findMany({
       where: { groupId },
-      select: { userId: true },
+      select: { userId: true, role: true },
     });
     const eligibleVoterIds = new Set(
-      activeMembers.map((member) => member.userId),
+      activeMembers
+        .filter((member) =>
+          member.userId === wallet.ownerId ||
+          ['owner', 'admin'].includes(member.role?.toLowerCase() ?? ''),
+        )
+        .map((member) => member.userId),
     );
     const requests = await this.prisma.memberKickRequest.findMany({
       where: { groupId, status: 'PENDING' },
@@ -323,13 +410,16 @@ export class GroupmembersService {
             'The member being kicked cannot vote on the request',
           );
         }
+        const callerMembership = kickRequest.group.members.find(
+          (member) => member.userId === requester.id,
+        );
         if (
-          !kickRequest.group.members.some(
-            (member) => member.userId === requester.id,
-          )
+          !callerMembership ||
+          (callerMembership.userId !== kickRequest.group.ownerId &&
+            !['owner', 'admin'].includes(callerMembership.role?.toLowerCase() ?? ''))
         ) {
           throw new ForbiddenException(
-            'Only active group members can vote on a kick request',
+            'Only group owners or admins can vote on a kick request',
           );
         }
 
@@ -347,7 +437,10 @@ export class GroupmembersService {
         const eligibleVoterIds = new Set(
           kickRequest.group.members
             .filter(
-              (member) => member.userId !== kickRequest.targetUserId,
+              (member) =>
+                member.userId !== kickRequest.targetUserId &&
+                (member.userId === kickRequest.group.ownerId ||
+                  ['owner', 'admin'].includes(member.role?.toLowerCase() ?? '')),
             )
             .map((member) => member.userId),
         );
@@ -511,10 +604,10 @@ export class GroupmembersService {
     actorId: number,
   ) {
     const maxApprovals = Math.max(0, remainingMembers - 1);
-    const requests = await tx.withdrawalRequest.findMany({
+    const requests = (await tx.withdrawalRequest.findMany({
       where: { groupId, status: 'pending' },
       include: { approvals: true },
-    });
+    })) ?? [];
     for (const request of requests) {
       const requiredApprovals = Math.min(
         request.approvalsRequiredSnapshot,
@@ -540,7 +633,7 @@ export class GroupmembersService {
     currentUserId: number,
     activeMemberIds?: ReadonlySet<number>,
   ) {
-    const eligibleApprovals = request.approvals.filter(
+    const eligibleApprovals = (request.approvals ?? []).filter(
       (approval) =>
         approval.voterId !== request.targetUserId &&
         (!activeMemberIds || activeMemberIds.has(approval.voterId)),

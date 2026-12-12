@@ -5,6 +5,7 @@ definePageMeta({ middleware: 'auth' });
 
 const PAGE_SIZE = 15;
 const store = useTransactionsStore();
+const { downloadTransactionReceipt } = useReceiptDownload();
 const accountsStore = useAccountsStore();
 const auth = useAuthStore();
 const loading = ref(true);
@@ -21,10 +22,16 @@ const statusFilter = ref<'all' | 'COMPLETED' | 'PENDING' | 'FAILED'>('all');
 const currentPage = ref(1);
 let requestSequence = 0;
 
-const transactionTypes = computed(() =>
-  [...new Set(store.transactions.map((transaction) => formatTransactionType(transaction.type)))]
-    .sort((left, right) => left.localeCompare(right)),
-);
+const transactionTypes = computed(() => [
+  'Deposit',
+  'Withdrawal',
+  'Vault Deposit',
+  'Vault Withdrawal',
+  'Vault Interest',
+  'Contribution',
+  'Contribution Payment',
+  'Group Withdrawal',
+]);
 
 const filteredTransactions = computed(() => {
   const term = searchQuery.value.trim().toLowerCase();
@@ -85,8 +92,8 @@ async function load() {
       } catch (error) {
         errorMessage.value =
           error instanceof Error
-            ? `Could not reconcile pending cash-outs: ${error.message}`
-            : 'Could not reconcile pending cash-outs.';
+            ? `Could not reconcile pending withdrawals: ${error.message}`
+            : 'Could not reconcile pending withdrawals.'
       }
     }
     await Promise.all([
@@ -141,13 +148,23 @@ function getStatus(transaction: LedgerTransaction) {
 }
 
 function formatTransactionType(type: string) {
-  if (
-    ['group_withdrawal_credit', 'group_cash_out', 'group_withdrawal', 'withdrawal']
-      .includes(type.toLowerCase())
-  ) {
-    return 'Group Withdrawal';
-  }
-  return type.replaceAll('_', ' ');
+  const normalized = type.toLowerCase();
+  const labels: Record<string, string> = {
+    cash_in: 'Deposit',
+    deposit: 'Deposit',
+    cash_out: 'Withdrawal',
+    account_withdrawal: 'Withdrawal',
+    group_withdrawal_credit: 'Group Withdrawal',
+    group_cash_out: 'Group Withdrawal',
+    group_withdrawal: 'Group Withdrawal',
+    withdrawal: 'Group Withdrawal',
+    vault_deposit: 'Vault Deposit',
+    vault_withdrawal: 'Vault Withdrawal',
+    vault_interest: 'Vault Interest',
+    contribution: 'Contribution',
+    contribution_payment: 'Contribution Payment',
+  };
+  return labels[normalized] || type.replaceAll('_', ' ');
 }
 
 function statusClasses(status: string) {
@@ -426,6 +443,9 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
+          <button class="button-primary" type="button" @click="downloadTransactionReceipt(detail)">
+            Download Receipt
+          </button>
           <p v-if="copyError" class="text-sm text-red-700" role="alert">{{ copyError }}</p>
         </div>
       </section>

@@ -9,6 +9,7 @@ import {
   Headers,
   ParseIntPipe,
   Req,
+  Query,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { AuthenticatedUser } from '../auth/auth.types';
@@ -25,6 +26,14 @@ export class AccountsController {
     private readonly xenditService: XenditService,
   ) {}
 
+  @Get('lookup')
+  lookup(
+    @Query('identifier') identifier: string,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    return this.accountsService.lookup(identifier, request.user);
+  }
+
   @Post('me/cash-in')
   cashInForMe(
     @Body() input: CashInDto,
@@ -39,8 +48,25 @@ export class AccountsController {
     );
   }
 
+  @Post('me/deposit')
+  depositForMe(
+    @Body() input: CashInDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    return this.xenditService.deposit(null, input, idempotencyKey, request.user);
+  }
+
   @Post('me/cash-in/:referenceNo/sync')
   syncCashIn(
+    @Param('referenceNo') referenceNo: string,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    return this.xenditService.syncCashIn(referenceNo, request.user);
+  }
+
+  @Post('me/deposit/:referenceNo/sync')
+  syncDeposit(
     @Param('referenceNo') referenceNo: string,
     @Req() request: Request & { user: AuthenticatedUser },
   ) {
@@ -50,6 +76,21 @@ export class AccountsController {
   @Post('me/cash-out/reconcile')
   reconcileCashOuts(@Req() request: Request & { user: AuthenticatedUser }) {
     return this.xenditService.reconcileCashOuts(request.user);
+  }
+
+  @Post('me/withdraw/reconcile')
+  reconcileWithdrawals(@Req() request: Request & { user: AuthenticatedUser }) {
+    return this.xenditService.reconcileCashOuts(request.user);
+  }
+
+  @Post(':id/deposit')
+  deposit(
+    @Param('id', ParseIntPipe) accountId: number,
+    @Body() input: CashInDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    return this.xenditService.deposit(accountId, input, idempotencyKey, request.user);
   }
 
   @Post(':id/cash-in')

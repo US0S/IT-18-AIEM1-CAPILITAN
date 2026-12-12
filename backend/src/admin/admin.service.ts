@@ -6,6 +6,8 @@ type SummaryStatus = 'completed' | 'pending' | 'failed';
 type SummaryCategory =
   | 'cashIn'
   | 'cashOut'
+  | 'deposits'
+  | 'withdrawals'
   | 'groupContributions'
   | 'groupWithdrawals'
   | 'savingsVaultActivity';
@@ -16,8 +18,10 @@ interface AmountCount {
 }
 
 const CATEGORY_TYPES: Record<SummaryCategory, readonly string[]> = {
-  cashIn: ['cash_in'],
-  cashOut: ['cash_out'],
+  cashIn: ['cash_in', 'deposit', 'cash_in'.toUpperCase(), 'deposit'.toUpperCase()],
+  cashOut: ['cash_out', 'account_withdrawal', 'cash_out'.toUpperCase(), 'account_withdrawal'.toUpperCase()],
+  deposits: ['cash_in', 'deposit', 'CASH_IN', 'DEPOSIT'],
+  withdrawals: ['cash_out', 'account_withdrawal', 'CASH_OUT', 'ACCOUNT_WITHDRAWAL'],
   groupContributions: ['contribution', 'contribution_payment'],
   groupWithdrawals: [
     'group_cash_out',
@@ -100,6 +104,8 @@ export class AdminService {
     const categories: Record<SummaryCategory, AmountCount> = {
       cashIn: this.emptyAmountCount(),
       cashOut: this.emptyAmountCount(),
+      deposits: this.emptyAmountCount(),
+      withdrawals: this.emptyAmountCount(),
       groupContributions: this.emptyAmountCount(),
       groupWithdrawals: this.emptyAmountCount(),
       savingsVaultActivity: this.emptyAmountCount(),
@@ -151,6 +157,8 @@ export class AdminService {
         categories: {
           cashIn: this.toAmountCount(categories.cashIn),
           cashOut: this.toAmountCount(categories.cashOut),
+          deposits: this.toAmountCount(categories.deposits),
+          withdrawals: this.toAmountCount(categories.withdrawals),
           groupContributions: this.toAmountCount(
             categories.groupContributions,
           ),

@@ -57,6 +57,7 @@ interface MemberKickRequest {
 const route = useRoute();
 const auth = useAuthStore();
 const api = useApi();
+const { downloadGroupWalletReceipt } = useReceiptDownload();
 const accounts = useAccountsStore();
 const group = ref<GroupWallet | null>(null);
 const requests = ref<WithdrawalRequest[]>([]);
@@ -91,9 +92,16 @@ const kickSubmitting = ref(false);
 const groupId = computed(() => Number(route.params.id));
 const walletAmount = ref('');
 const selectedMember = ref<PublicMemberProfile | null>(null);
+const selectedMemberUserId = ref<number | null>(null);
 const memberProfileLoading = ref(false);
 const isOwner = computed(() =>
   Boolean(group.value && auth.user && group.value.ownerId === auth.user.id),
+);
+const isAuthority = computed(() =>
+  isOwner.value ||
+  Boolean(group.value?.members.find(
+    (member) => member.userId === auth.user?.id,
+  )?.role.toLowerCase() === 'admin'),
 );
 const isMember = computed(() =>
   Boolean(
@@ -102,6 +110,9 @@ const isMember = computed(() =>
     auth.user.role.toLowerCase() !== 'admin' &&
     group.value.members.some((member) => member.userId === auth.user?.id),
   ),
+);
+const isArchived = computed(() =>
+  Boolean(group.value && group.value.status.toLowerCase() !== 'active'),
 );
 const pendingRequests = computed(() => requests.value.filter((request) => request.status === 'pending'));
 const resolvedRequests = computed(() =>
@@ -224,7 +235,7 @@ async function load() {
       : Promise.resolve([] as MemberKickRequest[]),
   ]);
   if (accountResult.status === 'fulfilled') {
-    contributeError.value = accountResult.value.some((account) => account.status === 'active')
+    contributeError.value = accountResult.value.some((account: Account) => account.status === 'active')
       ? ''
       : 'Your personal account is not available.';
   } else {
@@ -259,6 +270,14 @@ async function load() {
 }
 
 async function requestWithdrawal() {
+  if (isArchived.value) {
+    withdrawalError.value = 'Archived group wallets cannot submit withdrawal requests.';
+    return;
+  }
+  if (Number(requestForm.amount) > Number(group.value?.balance ?? 0)) {
+    withdrawalError.value = 'Withdrawal amount cannot exceed the group wallet balance.';
+    return;
+  }
   submitting.value = true;
   withdrawalError.value = '';
   withdrawalSuccess.value = '';
@@ -283,6 +302,10 @@ async function requestWithdrawal() {
 }
 
 async function contribute() {
+  if (isArchived.value) {
+    contributeError.value = 'Archived group wallets cannot accept contributions.';
+    return;
+  }
   const account = accounts.activeAccount;
   if (!account) {
     contributeError.value = 'Your personal account is not available.';
@@ -338,6 +361,10 @@ async function decide(requestId: number, decision: 'approved' | 'rejected') {
 }
 
 async function createDue() {
+  if (isArchived.value) {
+    duesError.value = 'Archived group wallets cannot create contribution dues.';
+    return;
+  }
   if (!auth.user) return;
   submitting.value = true;
   duesError.value = '';
@@ -366,6 +393,10 @@ async function createDue() {
 }
 
 async function payDue(dueId: number) {
+  if (isArchived.value) {
+    duesError.value = 'Archived group wallets cannot accept contribution payments.';
+    return;
+  }
   const account = accounts.activeAccount as Account | null;
   if (!account) {
     duesError.value = 'Your personal account is not available.';
@@ -408,6 +439,7 @@ async function openMemberProfile(userId: number) {
   memberProfileLoading.value = true;
   memberProfileError.value = '';
   selectedMember.value = null;
+  selectedMemberUserId.value = userId;
   try {
     selectedMember.value = await api<PublicMemberProfile>(
       `/groupwallets/${groupId.value}/members/${userId}/public-profile`,
@@ -434,7 +466,7 @@ async function copyInviteCode() {
 }
 
 function openWalletEditor() {
-  if (!group.value || !isOwner.value) return;
+  if (!group.value || !isAuthority.value) return;
   editWalletForm.name = group.value.name;
   editWalletForm.approvalsRequired =
     group.value.configuredApprovalsRequired ?? group.value.approvalsRequired;
@@ -444,7 +476,7 @@ function openWalletEditor() {
 }
 
 async function saveWalletSettings() {
-  if (!group.value || !isOwner.value) return;
+  if (!group.value || !isAuthority.value) return;
   editWalletSaving.value = true;
   editWalletError.value = '';
   editWalletSuccess.value = '';
@@ -467,20 +499,84 @@ async function saveWalletSettings() {
   }
 }
 
+async function quitGroup() {
+  if (!group.value || isOwner.value) return;
+  if (!window.confirm('Quit this group wallet?')) return;
+  try {
+    await api(`/groupwallets/${groupId.value}/leave`, { method: 'POST' });
+    await navigateTo('/groups');
+  } catch (error) {
+    memberError.value = error instanceof Error
+      ? error.message
+      : 'Could not leave the group wallet.';
+  }
+}
+
+async function terminateGroup() {
+  if (!group.value || !isOwner.value) return;
+  if (!window.confirm('Terminate this group wallet permanently?')) return;
+  try {
+    await api(`/groupwallets/${groupId.value}/terminate`, { method: 'POST' });
+    await load();
+  } catch (error) {
+    pageError.value = error instanceof Error
+      ? error.message
+      : 'Could not terminate the group wallet.';
+  }
+}
+
+async function deleteGroup() {
+  if (!group.value || !isOwner.value || !isArchived.value) return;
+  if (
+    !window.confirm(
+      `Delete archived group wallet "${group.value.name}"? This action cannot be undone.`,
+    )
+  ) {
+    return;
+  }
+  try {
+    await api(`/groupwallets/${groupId.value}`, { method: 'DELETE' });
+    await navigateTo('/groups');
+  } catch (error) {
+    pageError.value =
+      error instanceof Error
+        ? error.message
+        : 'Could not delete the group wallet.';
+  }
+}
+
+async function changeMemberRole(userId: number, role: 'ADMIN' | 'MEMBER') {
+  try {
+    await api(`/groupmembers/${groupId.value}/members/${userId}/role`, {
+      method: 'PATCH',
+      body: { role },
+    });
+    selectedMember.value = null;
+    memberSuccess.value = role === 'ADMIN'
+      ? 'Group admin appointed.'
+      : 'Group admin demoted.';
+    await load();
+  } catch (error) {
+    memberError.value = error instanceof Error
+      ? error.message
+      : 'Could not change the member role.';
+  }
+}
+
 function beginKick(member: NonNullable<GroupWallet['members'][number]>) {
-  if (!isOwner.value || member.userId === group.value?.ownerId) return;
+  if (!isAuthority.value || member.userId === group.value?.ownerId) return;
   kickTarget.value = member;
   kickReason.value = '';
   memberError.value = '';
 }
 
 async function submitKickRequest() {
-  if (!group.value || !kickTarget.value || !isOwner.value) return;
+  if (!group.value || !kickTarget.value || !isAuthority.value) return;
   kickSubmitting.value = true;
   memberError.value = '';
   memberSuccess.value = '';
   try {
-    await api<MemberKickRequest>(
+    const result = await api<MemberKickRequest & { direct?: boolean }>(
       `/groupmembers/${groupId.value}/kick-requests`,
       {
         method: 'POST',
@@ -493,7 +589,9 @@ async function submitKickRequest() {
     const targetName = memberDisplayName(kickTarget.value);
     kickTarget.value = null;
     kickReason.value = '';
-    memberSuccess.value = `A kick request for ${targetName} is pending member approval.`;
+    memberSuccess.value = result.direct
+      ? `${targetName} was removed immediately.`
+      : `A kick request for ${targetName} is pending authority approval.`;
     await load();
   } catch (error) {
     memberError.value = error instanceof Error
@@ -573,9 +671,35 @@ onMounted(load);
         <p class="mb-2 text-xs font-bold uppercase tracking-[0.2em] text-primary">Group wallet</p>
         <div class="flex flex-wrap items-center justify-between gap-3">
           <h1 class="text-3xl font-bold text-navy sm:text-4xl">{{ group.name }}</h1>
-          <button v-if="isOwner" class="btn" type="button" @click="openWalletEditor">
-            Edit wallet
-          </button>
+          <div class="flex flex-wrap gap-2">
+            <button class="btn" type="button" @click="downloadGroupWalletReceipt(group)">
+              Download Receipt
+            </button>
+            <button v-if="isAuthority" class="btn" type="button" @click="openWalletEditor">
+              Edit wallet
+            </button>
+            <button v-if="isMember && !isOwner" class="btn btn-secondary" type="button" @click="quitGroup">
+              Quit group
+            </button>
+            <button
+              v-if="isOwner && !isArchived"
+              class="rounded-lg border border-red-200 px-3 py-2 font-semibold text-red-700"
+              :disabled="Number(group.balance) !== 0"
+              type="button"
+              @click="terminateGroup"
+            >
+              Terminate group wallet
+            </button>
+            <button
+              v-if="isOwner && isArchived"
+              class="rounded-lg border border-red-300 bg-red-50 px-3 py-2 font-semibold text-red-700"
+              :disabled="Number(group.balance) !== 0"
+              type="button"
+              @click="deleteGroup"
+            >
+              Delete group wallet
+            </button>
+          </div>
         </div>
         <div class="mt-3 flex flex-wrap items-center gap-2">
           <span class="rounded-full bg-primary-soft px-3 py-1.5 font-mono text-sm font-semibold text-primary">
@@ -591,7 +715,7 @@ onMounted(load);
       <p v-if="editWalletSuccess" class="mb-4 rounded-lg bg-green-50 p-3 text-sm text-green-800" role="status">
         {{ editWalletSuccess }}
       </p>
-      <form v-if="editWalletOpen && isOwner" class="panel mb-6 space-y-4 p-6" @submit.prevent="saveWalletSettings">
+      <form v-if="editWalletOpen && isAuthority" class="panel mb-6 space-y-4 p-6" @submit.prevent="saveWalletSettings">
         <div>
           <h2 class="text-lg font-bold text-navy">Edit group wallet</h2>
           <p class="mt-1 text-sm text-slate-600">
@@ -620,13 +744,20 @@ onMounted(load);
           </button>
         </div>
       </form>
+      <p
+        v-if="isArchived"
+        class="mb-7 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm font-semibold text-slate-700"
+        role="status"
+      >
+        This group wallet is archived. Contributions and new withdrawals are disabled.
+      </p>
       <div class="mb-7 grid gap-4 sm:grid-cols-3">
         <article class="panel p-5"><p class="text-sm text-slate-600">Balance</p><p class="mt-1 text-2xl font-bold text-navy">{{ formatPhp(group.balance) }}</p></article>
         <article class="panel p-5"><p class="text-sm text-slate-600">Members</p><p class="mt-1 text-2xl font-bold text-navy">{{ group.members.length }}</p></article>
         <article class="panel p-5"><p class="text-sm text-slate-600">Approvals required</p><p class="mt-1 text-2xl font-bold text-navy">{{ group.approvalsRequired }}</p></article>
       </div>
       <div class="grid gap-6 md:grid-cols-[1fr_1.2fr]">
-        <form v-if="isMember" class="panel space-y-4 p-6" @submit.prevent="contribute">
+        <form v-if="isMember && !isArchived" class="panel space-y-4 p-6" @submit.prevent="contribute">
           <div><h2 class="text-lg font-bold text-navy">Contribute to this wallet</h2><p class="mt-1 text-sm text-slate-600">Funds are moved from your personal account.</p></div>
           <p v-if="contributeError" class="rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">{{ contributeError }}</p>
           <p v-if="contributeSuccess" class="rounded-lg bg-green-50 p-3 text-sm text-green-800" role="status">{{ contributeSuccess }}</p>
@@ -652,7 +783,7 @@ onMounted(load);
                 <span class="shrink-0 rounded-full bg-primary-soft px-3 py-1 font-semibold capitalize text-primary">{{ member.role }}</span>
               </div>
               <button
-                v-if="isOwner && member.userId !== group.ownerId && member.role.toLowerCase() !== 'owner'"
+                v-if="isAuthority && member.userId !== group.ownerId && member.role.toLowerCase() !== 'owner'"
                 class="rounded-lg border border-red-200 px-3 py-1.5 font-semibold text-red-700 transition hover:bg-red-50"
                 type="button"
                 @click.stop="beginKick(member)"
@@ -684,7 +815,7 @@ onMounted(load);
                     <p v-if="request.reason" class="mt-2 text-sm text-slate-600">{{ request.reason }}</p>
                   </div>
                   <button
-                    v-if="isOwner"
+                    v-if="isAuthority"
                     class="text-sm font-semibold text-red-700 hover:underline"
                     type="button"
                     @click="cancelKickRequest(request.id)"
@@ -734,8 +865,8 @@ onMounted(load);
         <header class="mb-4"><h2 class="text-xl font-bold text-navy">Group Withdrawal Requests</h2><p class="mt-1 text-sm text-slate-600">Requests for this wallet only. Requesters cannot approve their own request.</p></header>
         <p v-if="withdrawalError" class="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">{{ withdrawalError }}</p>
         <p v-if="withdrawalSuccess" class="mb-4 rounded-lg bg-green-50 p-3 text-sm text-green-800" role="status">{{ withdrawalSuccess }}</p>
-        <form class="mb-6 grid gap-4 border-b border-slate-200 pb-6 sm:grid-cols-2" @submit.prevent="requestWithdrawal">
-          <label class="block space-y-2 text-sm font-semibold text-navy">Amount (PHP)<input v-model="requestForm.amount" class="field" min="0.01" step="0.01" type="number" required></label>
+        <form v-if="!isArchived" class="mb-6 grid gap-4 border-b border-slate-200 pb-6 sm:grid-cols-2" @submit.prevent="requestWithdrawal">
+          <label class="block space-y-2 text-sm font-semibold text-navy">Amount (PHP)<input v-model="requestForm.amount" class="field" :max="Number(group.balance)" min="0.01" step="0.01" type="number" required></label>
           <p class="self-center text-sm text-slate-600">Approved funds are credited to the requester’s personal NexusBank balance.</p>
           <label class="block space-y-2 text-sm font-semibold text-navy sm:col-span-2">Purpose<input v-model.trim="requestForm.purpose" class="field" maxlength="250" required></label>
           <div class="sm:col-span-2"><button class="button-primary" :disabled="submitting" type="submit">{{ submitting ? 'Submitting…' : 'Request withdrawal' }}</button></div>
@@ -744,7 +875,10 @@ onMounted(load);
           <article v-for="request in pendingWithdrawalsPage" :key="request.id" class="rounded-xl border border-slate-200 p-4">
             <div class="flex flex-wrap justify-between gap-3">
               <div><h3 class="font-bold text-navy">Request #{{ request.id }} · {{ formatPhp(request.amount) }}</h3><p class="mt-1 text-sm text-slate-600">{{ request.purpose }}</p></div>
-              <span class="text-sm font-semibold text-primary">{{ request.effectiveApprovalCount ?? request.approvals.filter((item) => item.decision === 'approved').length }} of {{ request.approvalsRequiredSnapshot }} approvals</span>
+              <div class="text-right text-xs font-semibold text-primary">
+                <p>Admin approvals: {{ request.adminApprovalsCount ?? 0 }} / {{ request.requiredAdminApprovals ?? 0 }}</p>
+                <p>Member approvals: {{ request.memberApprovalsCount ?? 0 }} / {{ request.requiredMemberApprovals ?? 0 }}</p>
+              </div>
             </div>
             <div v-if="request.requestedBy !== auth.user?.id && auth.user?.role.toLowerCase() !== 'admin'" class="mt-3 flex gap-2">
               <button class="btn" :disabled="decidingId === request.id" type="button" @click="decide(request.id, 'approved')">Approve</button>
@@ -753,6 +887,19 @@ onMounted(load);
           </article>
         </div>
         <p v-else class="text-sm text-slate-600">There are no pending withdrawal requests for this group.</p>
+        <details class="mt-5 rounded-xl border border-slate-200 p-4">
+          <summary class="cursor-pointer font-bold text-navy">Multi-Party Governance Rules</summary>
+          <div class="mt-3 overflow-x-auto text-xs text-slate-600">
+            <table class="min-w-full text-left"><thead><tr><th class="p-2">Authorities / Requester</th><th class="p-2">Admin approvals</th><th class="p-2">Member approvals</th></tr></thead><tbody>
+              <tr><td class="p-2">A=1 / Member</td><td class="p-2">1</td><td class="p-2">ceil(60% × M)</td></tr>
+              <tr><td class="p-2">A=1 / Authority</td><td class="p-2">0</td><td class="p-2">ceil(80% × M)</td></tr>
+              <tr><td class="p-2">A=2 / Member</td><td class="p-2">2</td><td class="p-2">ceil(60% × M)</td></tr>
+              <tr><td class="p-2">A=2 / Authority</td><td class="p-2">1</td><td class="p-2">ceil(80% × M)</td></tr>
+              <tr><td class="p-2">A=3 / Any</td><td class="p-2">2</td><td class="p-2">ceil(60% × M)</td></tr>
+              <tr><td class="p-2">A≥4 / Any</td><td class="p-2">3</td><td class="p-2">ceil(60% × M)</td></tr>
+            </tbody></table>
+          </div>
+        </details>
         <TablePagination
           :current-page="pendingWithdrawalsCurrentPage"
           :page-size="SECTION_PAGE_SIZE"
@@ -797,7 +944,7 @@ onMounted(load);
         <header class="mb-5"><h2 class="text-xl font-bold text-navy">Mandatory Contributions</h2><p class="mt-1 text-sm text-slate-600">Per-member payment status for this group wallet.</p></header>
         <p v-if="duesError" class="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">{{ duesError }}</p>
         <p v-if="duesSuccess" class="mb-4 rounded-lg bg-green-50 p-3 text-sm text-green-800" role="status">{{ duesSuccess }}</p>
-        <form v-if="isOwner" class="mb-6 grid gap-4 border-b border-slate-200 pb-6 sm:grid-cols-3" @submit.prevent="createDue">
+        <form v-if="isAuthority && !isArchived" class="mb-6 grid gap-4 border-b border-slate-200 pb-6 sm:grid-cols-3" @submit.prevent="createDue">
           <label class="block space-y-2 text-sm font-semibold text-navy">Title<input v-model.trim="dueForm.title" class="field" maxlength="100" required></label>
           <label class="block space-y-2 text-sm font-semibold text-navy">Amount (PHP)<input v-model="dueForm.amount" class="field" min="0.01" step="0.01" type="number" required></label>
           <label class="block space-y-2 text-sm font-semibold text-navy">Due date<input v-model="dueForm.dueDate" class="field" type="date" required></label>
@@ -808,7 +955,7 @@ onMounted(load);
           <article v-for="due in duesPage" :key="due.id" class="overflow-x-auto rounded-xl border border-slate-200 p-4">
             <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div><h3 class="font-bold text-navy">{{ due.title }}</h3><p class="text-sm text-slate-600">{{ formatPhp(due.amount) }} · Due {{ new Date(due.dueDate).toLocaleDateString() }}</p></div>
-              <button v-if="isMember && statusFor(due, auth.user?.id) !== 'PAID'" class="btn" :disabled="submitting" type="button" @click="payDue(due.id)">Pay from personal balance</button>
+              <button v-if="isMember && !isArchived && statusFor(due, auth.user?.id) !== 'PAID'" class="btn" :disabled="submitting" type="button" @click="payDue(due.id)">Pay from personal balance</button>
             </div>
             <table class="min-w-full text-left text-sm">
               <thead class="text-xs uppercase text-slate-500"><tr><th class="py-2 pr-4">Member</th><th class="py-2">Status</th></tr></thead>
@@ -851,9 +998,27 @@ onMounted(load);
           <div><dt class="font-semibold text-slate-500">Bio</dt><dd class="mt-1 whitespace-pre-wrap text-navy">{{ selectedMember.bio || 'No bio yet.' }}</dd></div>
           <div><dt class="font-semibold text-slate-500">Group role</dt><dd class="mt-1 capitalize text-navy">{{ selectedMember.groupRole }}</dd></div>
         </dl>
+        <div v-if="isAuthority" class="mt-5 flex gap-2">
+          <button
+            v-if="selectedMember.groupRole.toLowerCase() === 'member'"
+            class="button-primary"
+            type="button"
+            @click="changeMemberRole(selectedMemberUserId ?? 0, 'ADMIN')"
+          >
+            Appoint as Admin
+          </button>
+          <button
+            v-if="isOwner && selectedMember.groupRole.toLowerCase() === 'admin'"
+            class="btn btn-secondary"
+            type="button"
+            @click="changeMemberRole(selectedMemberUserId ?? 0, 'MEMBER')"
+          >
+            Demote to Member
+          </button>
+        </div>
       </section>
     </div>
-    <div v-if="kickTarget && isOwner" class="fixed inset-0 z-[210] flex items-center justify-center bg-slate-950/50 p-4" role="presentation" @click.self="kickTarget = null">
+    <div v-if="kickTarget && isAuthority" class="fixed inset-0 z-[210] flex items-center justify-center bg-slate-950/50 p-4" role="presentation" @click.self="kickTarget = null">
       <form class="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-xl" aria-labelledby="kick-request-title" aria-modal="true" role="dialog" @submit.prevent="submitKickRequest">
         <div>
           <p class="text-xs font-bold uppercase tracking-[0.18em] text-red-700">Member removal</p>

@@ -58,8 +58,8 @@ const transactionStatuses = computed(() => {
 const transactionCategories = computed(() => {
   const categories = overview.value?.transactions.categories;
   return [
-    { label: 'Cash-In', value: categories?.cashIn },
-    { label: 'Cash-Out', value: categories?.cashOut },
+    { label: 'Deposits', value: categories?.deposits ?? categories?.cashIn },
+    { label: 'Withdrawals', value: categories?.withdrawals ?? categories?.cashOut },
     { label: 'Group Contributions', value: categories?.groupContributions },
     { label: 'Group Withdrawals', value: categories?.groupWithdrawals },
     { label: 'Savings Vault Activity', value: categories?.savingsVaultActivity },

@@ -36,6 +36,28 @@ export const useAuthStore = defineStore('auth', () => {
     return result;
   }
 
+  async function requestLoginOtp(input: { email: string; password: string }) {
+    return await api<{
+      sent: boolean;
+      message: string;
+      expiresInSeconds: number;
+      devOtp?: string;
+    }>('/auth/login/otp', {
+      method: 'POST',
+      body: input,
+    });
+  }
+
+  async function verifyLoginOtp(input: { email: string; password: string; otp: string }) {
+    const result = await api<LoginResponse>('/auth/login/verify', {
+      method: 'POST',
+      body: input,
+    });
+    token.value = result.accessToken;
+    user.value = result.user;
+    return result;
+  }
+
   async function reactivate(input: { email: string; password: string }) {
     const result = await api<LoginResponse>('/auth/reactivate-self', {
       method: 'POST',
@@ -86,6 +108,8 @@ export const useAuthStore = defineStore('auth', () => {
     user,
     isAuthenticated,
     login,
+    requestLoginOtp,
+    verifyLoginOtp,
     reactivate,
     deactivateSelf,
     register,

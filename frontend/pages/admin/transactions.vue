@@ -5,6 +5,7 @@ definePageMeta({ middleware: 'admin' });
 
 const PAGE_SIZE = 15;
 const admin = useAdminStore();
+const { downloadTransactionReceipt } = useReceiptDownload();
 const loading = ref(true);
 const errorMessage = ref('');
 const selectedTransaction = ref<TransactionDetail | null>(null);
@@ -23,8 +24,9 @@ function transactionType(type: string) {
     return 'Group Withdrawal';
   }
   const labels: Record<string, string> = {
-    cash_in: 'Cash In',
-    cash_out: 'Cash Out',
+    cash_in: 'Deposit',
+    account_withdrawal: 'Withdrawal',
+    cash_out: 'Withdrawal',
     deposit: 'Deposit',
     withdrawal: 'Withdrawal',
     contribution: 'Contribution',
@@ -57,10 +59,16 @@ function userName(transaction: LedgerTransaction) {
     '—';
 }
 
-const transactionTypes = computed(() =>
-  [...new Set(admin.transactions.map((transaction) => transactionType(transaction.type)))]
-    .sort((left, right) => left.localeCompare(right)),
-);
+const transactionTypes = computed(() => [
+  'Deposit',
+  'Withdrawal',
+  'Vault Deposit',
+  'Vault Withdrawal',
+  'Vault Interest',
+  'Contribution',
+  'Contribution Payment',
+  'Group Withdrawal',
+]);
 const filteredTransactions = computed(() => {
   const term = searchQuery.value.trim().toLowerCase();
   return admin.transactions.filter((transaction) => {
@@ -213,7 +221,7 @@ onMounted(load);
       <label class="block space-y-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
         Type
         <select v-model="typeFilter" class="field mt-1 normal-case tracking-normal">
-          <option value="all">All types</option>
+          <option value="all">All Types</option>
           <option v-for="type in transactionTypes" :key="type" :value="type">{{ type }}</option>
         </select>
       </label>
@@ -314,6 +322,9 @@ onMounted(load);
           <div><dt class="text-xs font-bold uppercase text-slate-500">External reference</dt><dd class="mt-1 break-all text-navy">{{ selectedTransaction.externalReference || '—' }}</dd></div>
           <div class="sm:col-span-2"><dt class="text-xs font-bold uppercase text-slate-500">Purpose / description</dt><dd class="mt-1 whitespace-pre-wrap text-navy">{{ selectedTransaction.purposeOrDescription || '—' }}</dd></div>
           <div v-if="selectedTransaction.statusNote" class="sm:col-span-2"><dt class="text-xs font-bold uppercase text-slate-500">Status note</dt><dd class="mt-1 text-navy">{{ selectedTransaction.statusNote }}</dd></div>
+          <button class="button-primary sm:col-span-2" type="button" @click="downloadTransactionReceipt(selectedTransaction)">
+            Download Receipt
+          </button>
           <p v-if="copyMessage" class="text-sm text-slate-600 sm:col-span-2" role="status">{{ copyMessage }}</p>
         </dl>
       </section>

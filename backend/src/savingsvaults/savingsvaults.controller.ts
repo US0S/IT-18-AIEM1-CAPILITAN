@@ -11,10 +11,10 @@ import {
 } from '@nestjs/common';
 import { Request } from 'express';
 import { AuthenticatedUser } from '../auth/auth.types';
-import { AccrueInterestDto } from './dto/accrue-interest.dto';
 import { CreateSavingsvaultDto } from './dto/create-savingsvault.dto';
 import { VaultAmountDto } from './dto/vault-amount.dto';
 import { SavingsvaultsService } from './savingsvaults.service';
+import { SavingsUnlockOtpDto, SavingsUnlockVerifyDto } from './dto/savings-unlock.dto';
 
 type AuthenticatedRequest = Request & { user: AuthenticatedUser };
 
@@ -22,37 +22,61 @@ type AuthenticatedRequest = Request & { user: AuthenticatedUser };
 export class SavingsvaultsController {
   constructor(private readonly savingsvaultsService: SavingsvaultsService) {}
 
+  @Post('unlock/otp')
+  requestUnlockOtp(
+    @Body() input: SavingsUnlockOtpDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.savingsvaultsService.requestUnlockOtp(input.password, request.user);
+  }
+
+  @Post('unlock/verify')
+  verifyUnlockOtp(
+    @Body() input: SavingsUnlockVerifyDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.savingsvaultsService.verifyUnlockOtp(input.otp, request.user);
+  }
+
   @Post()
   create(
     @Body() input: CreateSavingsvaultDto,
+    @Headers('x-savings-token') savingsToken: string | undefined,
     @Req() request: AuthenticatedRequest,
   ) {
+    this.savingsvaultsService.assertSavingsAccess(request.user, savingsToken);
     return this.savingsvaultsService.create(input, request.user);
   }
 
   @Get()
-  findAll(@Req() request: AuthenticatedRequest) {
+  findAll(
+    @Headers('x-savings-token') savingsToken: string | undefined,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    this.savingsvaultsService.assertSavingsAccess(request.user, savingsToken);
     return this.savingsvaultsService.findAll(request.user);
   }
 
   @Get(':id')
   findOne(
     @Param('id', ParseIntPipe) id: number,
+    @Headers('x-savings-token') savingsToken: string | undefined,
     @Req() request: AuthenticatedRequest,
   ) {
+    this.savingsvaultsService.assertSavingsAccess(request.user, savingsToken);
     return this.savingsvaultsService.findOne(id, request.user);
   }
 
   @Post(':id/accrue-interest')
   accrueInterest(
     @Param('id', ParseIntPipe) id: number,
-    @Body() input: AccrueInterestDto,
     @Headers('idempotency-key') key: string | undefined,
+    @Headers('x-savings-token') savingsToken: string | undefined,
     @Req() request: AuthenticatedRequest,
   ) {
+    this.savingsvaultsService.assertSavingsAccess(request.user, savingsToken);
     return this.savingsvaultsService.accrueInterest(
       id,
-      input,
       key,
       request.user,
     );
@@ -63,8 +87,10 @@ export class SavingsvaultsController {
     @Param('id', ParseIntPipe) id: number,
     @Body() input: VaultAmountDto,
     @Headers('idempotency-key') key: string | undefined,
+    @Headers('x-savings-token') savingsToken: string | undefined,
     @Req() request: AuthenticatedRequest,
   ) {
+    this.savingsvaultsService.assertSavingsAccess(request.user, savingsToken);
     return this.savingsvaultsService.moveFunds(
       id,
       input.accountId,
@@ -80,8 +106,10 @@ export class SavingsvaultsController {
     @Param('id', ParseIntPipe) id: number,
     @Body() input: VaultAmountDto,
     @Headers('idempotency-key') key: string | undefined,
+    @Headers('x-savings-token') savingsToken: string | undefined,
     @Req() request: AuthenticatedRequest,
   ) {
+    this.savingsvaultsService.assertSavingsAccess(request.user, savingsToken);
     return this.savingsvaultsService.moveFunds(
       id,
       input.accountId,
@@ -95,8 +123,10 @@ export class SavingsvaultsController {
   @Delete(':id')
   close(
     @Param('id', ParseIntPipe) id: number,
+    @Headers('x-savings-token') savingsToken: string | undefined,
     @Req() request: AuthenticatedRequest,
   ) {
+    this.savingsvaultsService.assertSavingsAccess(request.user, savingsToken);
     return this.savingsvaultsService.close(id, request.user);
   }
 }
