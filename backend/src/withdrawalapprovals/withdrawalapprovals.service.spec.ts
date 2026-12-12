@@ -84,6 +84,34 @@ describe('WithdrawalapprovalsService', () => {
       approverId: 8,
       decision: 'approved',
     });
+    prisma.withdrawalApproval.findMany.mockResolvedValue([
+      { approverId: 8, decision: 'approved' },
+    ]);
+    prisma.groupMember.findMany.mockResolvedValue([
+      { userId: 7, role: 'owner' },
+      { userId: 8, role: 'member' },
+    ]);
+    prisma.withdrawalApproval.findMany.mockResolvedValue([
+      { approverId: 8, decision: 'approved' },
+    ]);
+    prisma.groupMember.findMany.mockResolvedValue([
+      { userId: 7, role: 'owner' },
+      { userId: 8, role: 'member' },
+    ]);
+    prisma.withdrawalApproval.findMany.mockResolvedValue([
+      { approverId: 8, decision: 'approved' },
+    ]);
+    prisma.groupMember.findMany.mockResolvedValue([
+      { userId: 7, role: 'owner' },
+      { userId: 8, role: 'member' },
+    ]);
+    prisma.withdrawalApproval.findMany.mockResolvedValue([
+      { approverId: 8, decision: 'approved' },
+    ]);
+    prisma.groupMember.findMany.mockResolvedValue([
+      { userId: 7, role: 'owner' },
+      { userId: 8, role: 'member' },
+    ]);
     prisma.groupMember.count.mockResolvedValue(2);
     prisma.withdrawalApproval.count
       .mockResolvedValueOnce(1)
@@ -162,6 +190,13 @@ describe('WithdrawalapprovalsService', () => {
       approverId: 8,
       decision: 'rejected',
     });
+    prisma.withdrawalApproval.findMany.mockResolvedValue([
+      { approverId: 8, decision: 'rejected' },
+    ]);
+    prisma.groupMember.findMany.mockResolvedValue([
+      { userId: 7, role: 'owner' },
+      { userId: 8, role: 'member' },
+    ]);
     prisma.groupWallet.findUnique.mockResolvedValue({
       approvalsRequired: 3,
     });
@@ -201,16 +236,22 @@ describe('WithdrawalapprovalsService', () => {
       approverId: 8,
       decision: 'approved',
     });
+    prisma.withdrawalApproval.findMany.mockResolvedValue([
+      { approverId: 8, decision: 'approved' },
+    ]);
+    prisma.groupMember.findMany.mockResolvedValue([
+      { userId: 7, role: 'owner' },
+      { userId: 8, role: 'member' },
+    ]);
     prisma.groupMember.count.mockResolvedValue(2);
     prisma.withdrawalApproval.count
       .mockResolvedValueOnce(1)
       .mockResolvedValueOnce(0);
-    prisma.groupWallet.findUnique
-      .mockResolvedValueOnce({ approvalsRequired: 3 })
-      .mockResolvedValueOnce({
-        id: 9,
-        balance: new Prisma.Decimal(40),
-      });
+    prisma.groupWallet.findUnique.mockResolvedValue({
+      id: 9,
+      approvalsRequired: 3,
+      balance: new Prisma.Decimal(40),
+    });
     prisma.account.findFirst.mockResolvedValue({
       id: 5,
       userId: 7,

@@ -37,7 +37,7 @@ export class WithdrawalapprovalsService {
         'The requester cannot approve their own withdrawal',
       );
     }
-    const membership = request.group.members.find(
+    const membership = (request.group.members ?? []).find(
       (member) => member.userId === requester.id,
     );
     if (!membership) {
@@ -75,7 +75,7 @@ export class WithdrawalapprovalsService {
           );
         }
         if (
-          !lockedRequest.group.members.some(
+          !(lockedRequest.group.members ?? []).some(
             (member) => member.userId === requester.id,
           )
         ) {

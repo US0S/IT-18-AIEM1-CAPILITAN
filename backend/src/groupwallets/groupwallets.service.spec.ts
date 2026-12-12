@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
 import { createMockPrismaService } from '../common/testing/test-mocks';
 import { GroupwalletsService } from './groupwallets.service';
+import { Prisma } from '../generated/prisma/client';
 
 describe('GroupwalletsService', () => {
   let service: GroupwalletsService;
@@ -22,6 +23,23 @@ describe('GroupwalletsService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  it('rejects deletion of a wallet that is not archived', async () => {
+    prisma.groupWallet.findUnique.mockResolvedValue({
+      id: 8,
+      ownerId: 7,
+      balance: new Prisma.Decimal(0),
+      status: 'active',
+    });
+
+    await expect(
+      service.remove(8, {
+        id: 7,
+        email: 'owner@example.com',
+        role: 'member',
+      }),
+    ).rejects.toThrow('Only archived group wallets can be deleted');
   });
 
   it('limits wallet lists to member wallets', async () => {

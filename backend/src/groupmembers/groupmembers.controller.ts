@@ -51,6 +51,21 @@ export class GroupmembersController {
     );
   }
 
+  @Patch(':groupId/members/:userId/role')
+  updateMemberRole(
+    @Param('groupId', ParseIntPipe) groupId: number,
+    @Param('userId', ParseIntPipe) userId: number,
+    @Body() input: UpdateGroupmemberDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.groupmembersService.updateMemberRole(
+      groupId,
+      userId,
+      input,
+      request.user,
+    );
+  }
+
   @Post(':groupId/kick-requests')
   initiateKickRequest(
     @Param('groupId', ParseIntPipe) groupId: number,

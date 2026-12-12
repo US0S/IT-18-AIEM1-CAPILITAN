@@ -70,6 +70,7 @@ model User {
   initiatedKickRequests MemberKickRequest[]   @relation("KickRequestInitiator")
   targetedKickRequests  MemberKickRequest[]   @relation("KickRequestTarget")
   memberKickApprovals   MemberKickApproval[]
+  emailVerifications    EmailVerification[]
 
   @@map("users")
 }
@@ -126,6 +127,8 @@ model WithdrawalRequest {
   purpose                   String                  @db.Text
   status                    WithdrawalRequestStatus @default(pending)
   approvalsRequiredSnapshot Int                     @default(2) @map("approvals_required_snapshot")
+  requiredAdminApprovalsSnapshot Int               @default(0) @map("required_admin_approvals_snapshot")
+  requiredMemberApprovalsSnapshot Int              @default(0) @map("required_member_approvals_snapshot")
   payoutChannel             String?                 @map("payout_channel") @db.VarChar(30)
   payoutAccountHolderName   String?                 @map("payout_account_holder_name") @db.VarChar(100)
   payoutAccountNumber       String?                 @map("payout_account_number") @db.VarChar(100)
@@ -301,4 +304,21 @@ model AuditLog {
   user         User     @relation(fields: [userId], references: [id])
 
   @@map("audit_logs")
+}
+
+model EmailVerification {
+  id          Int       @id @default(autoincrement())
+  userId      Int       @map("user_id")
+  email       String    @db.VarChar(100)
+  otpHash     String    @map("otp_hash") @db.VarChar(64)
+  purpose     String    @default("EMAIL_VERIFICATION") @map("purpose") @db.VarChar(50)
+  attempts    Int       @default(0)
+  verifiedAt  DateTime? @map("verified_at") @db.Timestamp
+  expiresAt   DateTime  @map("expires_at") @db.Timestamp
+  consumedAt  DateTime? @map("consumed_at") @db.Timestamp
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamp
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([email, expiresAt])
+  @@map("email_verifications")
 }

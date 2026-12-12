@@ -124,6 +124,8 @@ describe('AdminService', () => {
         categories: {
           cashIn: { count: 3, volume: '75.50' },
           cashOut: { count: 1, volume: '10.00' },
+          deposits: { count: 3, volume: '75.50' },
+          withdrawals: { count: 1, volume: '10.00' },
           groupContributions: { count: 4, volume: '40.00' },
           groupWithdrawals: { count: 1, volume: '20.00' },
           savingsVaultActivity: { count: 2, volume: '1.15' },

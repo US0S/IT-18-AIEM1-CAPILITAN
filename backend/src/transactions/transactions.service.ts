@@ -47,7 +47,29 @@ export class TransactionsService {
     if (!membership)
       throw new ForbiddenException('You must be a wallet member to contribute');
 
+    const groupWallet = await this.prisma.groupWallet.findUnique({
+      where: { id: input.groupId },
+      select: { id: true, status: true },
+    });
+    if (!groupWallet) throw new NotFoundException('Group wallet not found');
+    if (groupWallet.status.toLowerCase() !== 'active') {
+      throw new ConflictException(
+        'Archived group wallets cannot accept contributions',
+      );
+    }
+
     return this.prisma.$transaction(async (transaction) => {
+      await transaction.$queryRaw`SELECT "id" FROM "group_wallets" WHERE "id" = ${input.groupId} FOR UPDATE`;
+      const lockedWallet = await transaction.groupWallet.findUnique({
+        where: { id: input.groupId },
+        select: { status: true },
+      });
+      if (!lockedWallet) throw new NotFoundException('Group wallet not found');
+      if (lockedWallet.status.toLowerCase() !== 'active') {
+        throw new ConflictException(
+          'Archived group wallets cannot accept contributions',
+        );
+      }
       const account = await transaction.account.findUnique({
         where: { id: input.accountId },
       });
@@ -127,9 +149,23 @@ export class TransactionsService {
     const clauses: Prisma.TransactionWhereInput[] = [];
     if (accessFilter) clauses.push(accessFilter);
     if (query.type?.trim()) {
+      const selectedType = query.type.trim().toLowerCase();
+      const typeAliases: Record<string, string[]> = {
+        deposit: ['cash_in', 'CASH_IN', 'deposit', 'DEPOSIT'],
+        withdrawal: ['cash_out', 'CASH_OUT', 'account_withdrawal', 'ACCOUNT_WITHDRAWAL'],
+      };
+      const aliases = typeAliases[selectedType];
+      if (aliases) {
+        clauses.push({
+          OR: aliases.map((type) => ({
+            type: { equals: type },
+          })),
+        });
+      } else {
       clauses.push({
         type: { contains: query.type.trim(), mode: 'insensitive' },
       });
+      }
     }
     if (query.status?.trim()) {
       const status = query.status.trim().toUpperCase();
@@ -307,8 +343,14 @@ export class TransactionsService {
 
   private normalizeType(type: string) {
     const types: Record<string, string> = {
-      cash_in: 'CASH_IN',
-      cash_out: 'CASH_OUT',
+      cash_in: 'DEPOSIT',
+      CASH_IN: 'DEPOSIT',
+      deposit: 'DEPOSIT',
+      DEPOSIT: 'DEPOSIT',
+      cash_out: 'ACCOUNT_WITHDRAWAL',
+      CASH_OUT: 'ACCOUNT_WITHDRAWAL',
+      account_withdrawal: 'ACCOUNT_WITHDRAWAL',
+      ACCOUNT_WITHDRAWAL: 'ACCOUNT_WITHDRAWAL',
       vault_deposit: 'VAULT_DEPOSIT',
       vault_withdrawal: 'VAULT_WITHDRAWAL',
       vault_interest: 'VAULT_INTEREST',
