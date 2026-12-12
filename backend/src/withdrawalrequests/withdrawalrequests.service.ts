@@ -9,7 +9,6 @@ import {
 } from '@nestjs/common';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
-import { effectiveApprovalsRequired } from '../groupwallets/group-approvals';
 import { CreateWithdrawalrequestDto } from './dto/create-withdrawalrequest.dto';
 import { UpdateWithdrawalrequestDto } from './dto/update-withdrawalrequest.dto';
 import { reconcileGroupWithdrawal } from './withdrawal-settlement';
