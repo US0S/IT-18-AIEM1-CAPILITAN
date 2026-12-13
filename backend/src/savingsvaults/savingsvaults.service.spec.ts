@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
-import { Prisma } from '../generated/prisma/client';
+import { jest } from '@jest/globals';
+import { Prisma, type SavingsVault } from '../generated/prisma/client';
 import { createMockPrismaService } from '../common/testing/test-mocks';
 import { PrismaService } from '../prisma/prisma.service';
 import { SavingsvaultsService } from './savingsvaults.service';
@@ -11,6 +12,76 @@ describe('SavingsvaultsService', () => {
   beforeEach(() => {
     prisma = createMockPrismaService();
     service = new SavingsvaultsService(prisma as unknown as PrismaService);
+  });
+
+  it('requires savings access verification before vault operations', () => {
+    expect(() =>
+      service.assertSavingsAccess(
+        { id: 7, email: 'member@example.com', role: 'member' },
+        undefined,
+      ),
+    ).toThrow('Savings vault access verification is required.');
+  });
+
+  it('automatically accrues interest for active non-empty vaults when listing them', async () => {
+    const now = new Date();
+    const vaults = [
+      {
+        id: 3,
+        userId: 7,
+        name: 'Emergency fund',
+        balance: new Prisma.Decimal(20),
+        interestRate: new Prisma.Decimal('0.0625'),
+        status: 'active',
+        lastAccruedAt: now,
+        createdAt: now,
+      },
+      {
+        id: 4,
+        userId: 7,
+        name: 'Closed fund',
+        balance: new Prisma.Decimal(20),
+        interestRate: new Prisma.Decimal('0.0625'),
+        status: 'closed',
+        lastAccruedAt: now,
+        createdAt: now,
+      },
+      {
+        id: 5,
+        userId: 7,
+        name: 'Empty fund',
+        balance: new Prisma.Decimal(0),
+        interestRate: new Prisma.Decimal('0.0625'),
+        status: 'active',
+        lastAccruedAt: now,
+        createdAt: now,
+      },
+    ] satisfies SavingsVault[];
+    const requester = {
+      id: 7,
+      email: 'member@example.com',
+      role: 'member',
+    } as const;
+    prisma.savingsVault.findMany
+      .mockResolvedValueOnce(vaults)
+      .mockResolvedValueOnce(vaults);
+    const accrueInterest = jest
+      .spyOn(service, 'accrueInterest')
+      .mockImplementation(async (_id, _key, _requester) => ({
+        transactionId: null,
+        interestEarned: '0.00',
+        daysAccrued: 0,
+        vault: vaults[0],
+      }));
+
+    await expect(service.findAll(requester)).resolves.toEqual(vaults);
+
+    expect(accrueInterest).toHaveBeenCalledTimes(1);
+    expect(accrueInterest).toHaveBeenCalledWith(
+      3,
+      expect.stringMatching(/^AUTO-INTEREST-3-/),
+      requester,
+    );
   });
 
   it('moves a deposit from the member account into the vault atomically', async () => {
@@ -122,6 +193,7 @@ describe('SavingsvaultsService', () => {
 
   it('credits one year of interest once and records a completed ledger entry', async () => {
     const now = new Date();
+    const oneYearAgo = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
     const vault = {
       id: 3,
       userId: 7,
@@ -129,8 +201,8 @@ describe('SavingsvaultsService', () => {
       balance: new Prisma.Decimal(10000),
       interestRate: new Prisma.Decimal('0.0625'),
       status: 'active',
-      lastAccruedAt: now,
-      createdAt: now,
+      lastAccruedAt: oneYearAgo,
+      createdAt: oneYearAgo,
     };
     prisma.savingsVault.findUnique.mockResolvedValue(vault);
     prisma.transaction.findUnique.mockResolvedValue(null);
@@ -150,7 +222,6 @@ describe('SavingsvaultsService', () => {
     await expect(
       service.accrueInterest(
         3,
-        { simulateDays: 365 },
         'vault-interest-key',
         { id: 7, email: 'member@example.com', role: 'member' },
       ),
@@ -182,6 +253,7 @@ describe('SavingsvaultsService', () => {
 
   it('credits at least one cent when a positive interest amount rounds below one cent', async () => {
     const now = new Date();
+    const oneYearAgo = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
     const vault = {
       id: 3,
       userId: 7,
@@ -189,8 +261,8 @@ describe('SavingsvaultsService', () => {
       balance: new Prisma.Decimal(1),
       interestRate: new Prisma.Decimal('0.0625'),
       status: 'active',
-      lastAccruedAt: now,
-      createdAt: now,
+      lastAccruedAt: oneYearAgo,
+      createdAt: oneYearAgo,
     };
     prisma.savingsVault.findUnique.mockResolvedValue(vault);
     prisma.transaction.findUnique.mockResolvedValue(null);
@@ -208,7 +280,6 @@ describe('SavingsvaultsService', () => {
     await expect(
       service.accrueInterest(
         3,
-        { simulateDays: 365 },
         'vault-min-interest',
         { id: 7, email: 'member@example.com', role: 'member' },
       ),

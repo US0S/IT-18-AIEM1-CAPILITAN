@@ -18,12 +18,38 @@ import { Roles } from '../auth/roles.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import type { ListQuery } from '../common/list-query';
+import { RequestEmailChangeDto, ConfirmEmailChangeDto } from './dto/change-email.dto';
 
 type AuthenticatedRequest = Request & { user: AuthenticatedUser };
 
 @Controller('users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
+
+  @Post('me/change-email/otp')
+  requestEmailChange(
+    @Body() input: RequestEmailChangeDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.usersService.requestEmailChange(
+      request.user,
+      input.currentPassword,
+      input.newEmail,
+    );
+  }
+
+  @Patch('me/change-email')
+  confirmEmailChange(
+    @Body() input: ConfirmEmailChangeDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.usersService.confirmEmailChange(
+      request.user,
+      input.currentPassword,
+      input.newEmail,
+      input.otp,
+    );
+  }
 
   @Roles('admin')
   @Post()

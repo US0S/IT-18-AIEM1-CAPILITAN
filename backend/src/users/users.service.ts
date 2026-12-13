@@ -4,11 +4,14 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  UnauthorizedException,
+  Optional,
 } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { ConfigService } from '@nestjs/config';
+import { createHash, createHmac, randomInt, randomUUID } from 'node:crypto';
 import { appendAuditEntry } from '../auditlogs/audit-chain';
 import { PrismaService } from '../prisma/prisma.service';
-import { hashPassword } from '../auth/password';
+import { hashPassword, verifyPassword } from '../auth/password';
 import { AuthenticatedUser } from '../auth/auth.types';
 import {
   hasListQuery,
@@ -23,7 +26,139 @@ import { UpdateProfileDto } from './dto/update-profile.dto';
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly config?: ConfigService,
+  ) {}
+
+  async requestEmailChange(
+    requester: AuthenticatedUser,
+    currentPassword: string,
+    newEmail: string,
+  ) {
+    const normalizedEmail = newEmail.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({
+      where: { id: requester.id },
+      select: { id: true, email: true, passwordHash: true, isActive: true },
+    });
+    if (!user || !user.isActive) throw new UnauthorizedException('Incorrect account password.');
+    if (!(await verifyPassword(currentPassword, user.passwordHash))) {
+      throw new UnauthorizedException('Incorrect account password.');
+    }
+    if (normalizedEmail === user.email.toLowerCase()) {
+      throw new BadRequestException('New email must be different from your current email.');
+    }
+    const existing = await this.prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      select: { id: true },
+    });
+    if (existing) {
+      throw new ConflictException('This email address is already registered to another account.');
+    }
+    const otp = String(randomInt(100000, 1000000));
+    const otpHash = createHash('sha256')
+      .update(`${requester.id}:CHANGE_EMAIL:${normalizedEmail}:${otp}`)
+      .digest('hex');
+    await this.prisma.emailVerification.deleteMany({
+      where: { userId: requester.id, consumedAt: null },
+    });
+    await this.prisma.emailVerification.create({
+      data: {
+        userId: requester.id,
+        email: normalizedEmail,
+        otpHash,
+        purpose: 'CHANGE_EMAIL',
+        attempts: 0,
+        expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+      },
+    });
+    return {
+      sent: true,
+      message: 'A 6-digit verification code has been sent.',
+      expiresInSeconds: 300,
+      ...((this.config?.get('NODE_ENV') !== 'production' ||
+        this.config?.get('DEMO_MODE') !== 'false')
+        ? { devOtp: otp }
+        : {}),
+    };
+  }
+
+  async confirmEmailChange(
+    requester: AuthenticatedUser,
+    currentPassword: string,
+    newEmail: string,
+    otp: string,
+  ) {
+    const normalizedEmail = newEmail.trim().toLowerCase();
+    const secret = this.config?.get<string>('AUTH_JWT_SECRET') ??
+      this.config?.get<string>('JWT_SECRET');
+    if (!secret) throw new Error('JWT secret is not configured');
+    return this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({
+        where: { id: requester.id },
+      });
+      if (!user || !user.isActive) throw new UnauthorizedException('Incorrect account password.');
+      if (!(await verifyPassword(currentPassword, user.passwordHash))) {
+        throw new UnauthorizedException('Incorrect account password.');
+      }
+      if (normalizedEmail === user.email.toLowerCase()) {
+        throw new BadRequestException('New email must be different from your current email.');
+      }
+      const existing = await tx.user.findUnique({
+        where: { email: normalizedEmail },
+        select: { id: true },
+      });
+      if (existing) {
+        throw new ConflictException('This email address is already registered to another account.');
+      }
+      const otpHash = createHash('sha256')
+        .update(`${requester.id}:CHANGE_EMAIL:${normalizedEmail}:${otp}`)
+        .digest('hex');
+      const record = await tx.emailVerification.findFirst({
+        where: {
+          userId: requester.id,
+          consumedAt: null,
+          expiresAt: { gt: new Date() },
+          otpHash,
+        },
+        orderBy: { id: 'desc' },
+      });
+      if (!record) throw new UnauthorizedException('Invalid or expired verification code.');
+      await tx.emailVerification.update({
+        where: { id: record.id },
+        data: { consumedAt: new Date(), verifiedAt: new Date() },
+      });
+      const updated = await tx.user.update({
+        where: { id: requester.id },
+        data: { email: normalizedEmail },
+        select: {
+          id: true, fullName: true, firstName: true, lastName: true,
+          nickname: true, email: true, role: true, isActive: true,
+        },
+      });
+      await appendAuditEntry(tx, {
+        userId: requester.id,
+        action: 'USER_EMAIL_CHANGED',
+        entityType: 'User',
+        entityId: requester.id,
+        details: { oldEmail: user.email, newEmail: normalizedEmail },
+      });
+      const now = Math.floor(Date.now() / 1000);
+      const ttl = 900;
+      const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+      const payload = Buffer.from(JSON.stringify({
+        sub: updated.id,
+        email: updated.email,
+        role: updated.role,
+        iat: now,
+        exp: now + ttl,
+        jti: randomUUID(),
+      })).toString('base64url');
+      const input = `${header}.${payload}`;
+      const signature = createHmac('sha256', secret).update(input).digest('base64url');
+      return { user: updated, accessToken: `${input}.${signature}` };
+    });
+  }
 
   async createByAdmin(actorAdminId: number, input: CreateUserDto) {
     const email = input.email.trim().toLowerCase();

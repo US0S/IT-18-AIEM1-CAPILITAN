@@ -29,7 +29,7 @@ export class GroupwalletsService {
     }
     const ownerId = requester.id;
     try {
-      return await this.prisma.groupWallet.create({
+      const wallet = await this.prisma.groupWallet.create({
         data: {
           name: input.name.trim(),
           ownerId,
@@ -37,7 +37,9 @@ export class GroupwalletsService {
           approvalsRequired: input.approvalsRequired ?? 2,
           members: { create: { userId: ownerId, role: 'owner' } },
         },
+        include: { members: true },
       });
+      return this.withEffectiveApprovals(wallet);
     } catch (error) {
       if (this.isCode(error, 'P2002')) throw new ConflictException('Invite code is already in use');
       throw error;
@@ -78,7 +80,9 @@ export class GroupwalletsService {
           include: adminInclude,
           orderBy: { id: 'asc' },
         });
-        return wallets.map((wallet) => ({
+        return wallets
+          .filter((wallet) => (wallet.status ?? 'active').toLowerCase() !== 'deleted')
+          .map((wallet) => ({
           ...this.withEffectiveApprovals(wallet),
           ownerName: this.userName(wallet.owner),
           totalMembers: wallet._count.members,
@@ -90,11 +94,14 @@ export class GroupwalletsService {
         include: memberInclude,
         orderBy: { id: 'asc' },
       });
-      return wallets.map((wallet) => this.withEffectiveApprovals(wallet));
+      return wallets
+        .filter((wallet) => (wallet.status ?? 'active').toLowerCase() !== 'deleted')
+        .map((wallet) => this.withEffectiveApprovals(wallet));
     }
 
     const { page, limit, skip, search } = normalizeListQuery(query);
     const clauses: Prisma.GroupWalletWhereInput[] = [];
+    clauses.push({ status: { not: 'deleted', mode: 'insensitive' } });
     if (!isAdmin) {
       clauses.push({ members: { some: { userId: requester.id } } });
     }
@@ -262,6 +269,81 @@ export class GroupwalletsService {
     };
   }
 
+  async leave(id: number, requester: AuthenticatedUser) {
+    return await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "group_wallets" WHERE "id" = ${id} FOR UPDATE`;
+      const wallet = await tx.groupWallet.findUnique({
+        where: { id },
+        include: { members: true },
+      });
+      if (!wallet) throw new NotFoundException('Group wallet not found');
+      if (wallet.ownerId === requester.id) {
+        throw new BadRequestException(
+          'Group owners cannot quit their own wallet. Empty the balance and terminate the wallet instead.',
+        );
+      }
+      const membership = wallet.members.find(
+        (member) => member.userId === requester.id,
+      );
+      if (!membership) {
+        throw new ForbiddenException('You are not a member of this group wallet');
+      }
+      await tx.groupMember.delete({
+        where: { groupId_userId: { groupId: id, userId: requester.id } },
+      });
+      await appendAuditEntry(tx, {
+        userId: requester.id,
+        action: 'QUIT_GROUP_WALLET',
+        entityType: 'GroupWallet',
+        entityId: id,
+        details: { role: membership.role },
+      });
+      return { left: true };
+    });
+  }
+
+  async terminate(id: number, requester: AuthenticatedUser) {
+    return await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "group_wallets" WHERE "id" = ${id} FOR UPDATE`;
+      const wallet = await tx.groupWallet.findUnique({
+        where: { id },
+        select: { id: true, ownerId: true, balance: true, status: true },
+      });
+      if (!wallet) throw new NotFoundException('Group wallet not found');
+      if (wallet.ownerId !== requester.id) {
+        throw new ForbiddenException(
+          'Only the group wallet owner can terminate this wallet',
+        );
+      }
+      if (!new Prisma.Decimal(wallet.balance).equals(0)) {
+        throw new BadRequestException(
+          'Cannot terminate group wallet while funds remain. Withdraw or disburse the remaining balance to ₱0.00 first.',
+        );
+      }
+      const pending = await tx.withdrawalRequest.findFirst({
+        where: { groupId: id, status: 'pending' },
+        select: { id: true },
+      });
+      if (pending) {
+        throw new BadRequestException(
+          'Cannot terminate a group wallet with pending withdrawal requests',
+        );
+      }
+      await tx.groupWallet.update({
+        where: { id },
+        data: { status: 'archived' },
+      });
+      await appendAuditEntry(tx, {
+        userId: requester.id,
+        action: 'TERMINATE_GROUP_WALLET',
+        entityType: 'GroupWallet',
+        entityId: id,
+        details: { balance: '0.00' },
+      });
+      return { terminated: true };
+    });
+  }
+
   async findOne(id: number, requester: AuthenticatedUser) {
     const item = await this.prisma.groupWallet.findUnique({
       where: { id },
@@ -284,6 +366,9 @@ export class GroupwalletsService {
       },
     });
     if (!item) throw new NotFoundException('Group wallet not found');
+    if ((item.status ?? 'active').toLowerCase() === 'deleted') {
+      throw new NotFoundException('Group wallet not found');
+    }
     if (requester.role.toLowerCase() !== 'admin' && !item.members.some((member) => member.userId === requester.id)) {
       throw new ForbiddenException('You must be a wallet member to access this wallet');
     }
@@ -345,9 +430,19 @@ export class GroupwalletsService {
           include: { members: true },
         });
         if (!wallet) throw new NotFoundException('Group wallet not found');
-        if (wallet.ownerId !== requester.id) {
+        if (wallet.status && wallet.status.toLowerCase() !== 'active') {
+          throw new ConflictException('Archived group wallets cannot be edited');
+        }
+        const membership = wallet.members.find(
+          (member) => member.userId === requester.id,
+        );
+        if (
+          wallet.ownerId !== requester.id &&
+          (!membership ||
+            (membership.role?.toLowerCase() ?? '') !== 'admin')
+        ) {
           throw new ForbiddenException(
-            'Only the wallet owner can update wallet settings',
+            'Only the wallet owner or group admins can update wallet settings',
           );
         }
 
@@ -393,16 +488,48 @@ export class GroupwalletsService {
     if (requester.role === 'admin') {
       throw new ForbiddenException('Administrators cannot close group wallets');
     }
-    const wallet = await this.findOne(id, requester);
-    if (wallet.ownerId !== requester.id) {
-      throw new ForbiddenException('Only the wallet owner can deactivate the wallet');
-    }
-    try {
-      return await this.prisma.groupWallet.update({ where: { id }, data: { status: 'closed' } });
-    } catch (error) {
-      if (this.isCode(error, 'P2025')) throw new NotFoundException('Group wallet not found');
-      throw error;
-    }
+    return await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "group_wallets" WHERE "id" = ${id} FOR UPDATE`;
+      const wallet = await tx.groupWallet.findUnique({
+        where: { id },
+        select: { id: true, ownerId: true, balance: true, status: true },
+      });
+      if (!wallet) throw new NotFoundException('Group wallet not found');
+      if (wallet.ownerId !== requester.id) {
+        throw new ForbiddenException('Only the wallet owner can delete the wallet');
+      }
+      if ((wallet.status ?? 'active').toLowerCase() !== 'archived') {
+        throw new BadRequestException(
+          'Only archived group wallets can be deleted',
+        );
+      }
+      if (!new Prisma.Decimal(wallet.balance).equals(0)) {
+        throw new BadRequestException(
+          'Cannot delete a group wallet that still has a balance',
+        );
+      }
+      const pending = await tx.withdrawalRequest.findFirst({
+        where: { groupId: id, status: 'pending' },
+        select: { id: true },
+      });
+      if (pending) {
+        throw new BadRequestException(
+          'Cannot delete a group wallet with pending withdrawal requests',
+        );
+      }
+      await tx.groupWallet.update({
+        where: { id },
+        data: { status: 'deleted' },
+      });
+      await appendAuditEntry(tx, {
+        userId: requester.id,
+        action: 'DELETE_GROUP_WALLET',
+        entityType: 'GroupWallet',
+        entityId: id,
+        details: { status: 'deleted' },
+      });
+      return { deleted: true };
+    });
   }
 
   private isCode(error: unknown, code: string) {

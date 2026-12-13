@@ -67,6 +67,22 @@ export class GroupwalletsController {
     return this.groupwalletsService.update(+id, updateGroupwalletDto, request.user);
   }
 
+  @Post(':id/leave')
+  leave(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    return this.groupwalletsService.leave(id, request.user);
+  }
+
+  @Post(':id/terminate')
+  terminate(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    return this.groupwalletsService.terminate(id, request.user);
+  }
+
   @Delete(':id')
   remove(@Param('id') id: string, @Req() request: Request & { user: AuthenticatedUser }) {
     return this.groupwalletsService.remove(+id, request.user);

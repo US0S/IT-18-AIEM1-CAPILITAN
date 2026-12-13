@@ -25,6 +25,7 @@ export function createMockPrismaService() {
     auditLog: createMockModel(),
     contributionDue: createMockModel(),
     contributionPayment: createMockModel(),
+    emailVerification: createMockModel(),
     groupMember: createMockModel(),
     groupWallet: createMockModel(),
     memberKickApproval: createMockModel(),

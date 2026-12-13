@@ -78,6 +78,26 @@ describe('AuthService', () => {
     );
   });
 
+  it('requests a demo login OTP after password verification', async () => {
+    const password = 'Test-only-password-123!';
+    prisma.user.findUnique.mockResolvedValue({
+      id: 7,
+      email: 'member@example.com',
+      passwordHash: await hashPassword(password),
+      isActive: true,
+    });
+
+    const result = await service.requestLoginOtp({
+      email: 'member@example.com',
+      password,
+    });
+
+    expect(result.sent).toBe(true);
+    expect(result.message).toBe('A 6-digit verification code has been sent.');
+    expect(result.devOtp).toMatch(/^\d{6}$/);
+    expect(prisma.emailVerification.create).toHaveBeenCalled();
+  });
+
   it('issues an access token after successful login without external services', async () => {
     const password = 'Test-only-password-123!';
     prisma.user.findUnique.mockResolvedValue({

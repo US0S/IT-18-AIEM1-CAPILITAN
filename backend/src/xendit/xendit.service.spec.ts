@@ -202,7 +202,7 @@ describe('XenditService', () => {
       );
       expect(prisma.auditLog.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({ action: 'CASH_OUT_COMPLETED' }),
+          data: expect.objectContaining({ action: 'ACCOUNT_WITHDRAWAL_COMPLETED' }),
         }),
       );
     } finally {

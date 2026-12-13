@@ -7,15 +7,20 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import Redis from 'ioredis';
+import nodemailer from 'nodemailer';
 import { PrismaService } from '../prisma/prisma.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { hashPassword, verifyPassword } from './password';
 import { AccessTokenPayload, AuthenticatedUser } from './auth.types';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { ForgotPasswordDto } from './dto/forgot-password.dto';
+import { ResetPasswordDto } from './dto/reset-password.dto';
 import { appendAuditEntry } from '../auditlogs/audit-chain';
 import { Prisma } from '../generated/prisma/client';
+import { LoginOtpDto, VerifyLoginOtpDto } from './dto/login-otp.dto';
 
 const DEFAULT_TOKEN_TTL_SECONDS = 900;
 
@@ -23,11 +28,16 @@ const DEFAULT_TOKEN_TTL_SECONDS = 900;
 export class AuthService {
   private readonly signingSecret: string;
   private readonly tokenTtlSeconds: number;
+  private readonly otpStore = new Map<string, { otpHash: string; expiresAt: number }>();
+  private readonly redis: Redis | null;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
   ) {
+    const redisUrl = this.config.get<string>('REDIS_URL');
+    this.redis = redisUrl ? new Redis(redisUrl, { lazyConnect: true, maxRetriesPerRequest: 0 }) : null;
+    if (this.redis) void this.redis.connect().catch(() => undefined);
     const secret =
       this.config.get<string>('AUTH_JWT_SECRET') ??
       this.config.get<string>('JWT_SECRET');
@@ -49,6 +59,24 @@ export class AuthService {
       configuredTtl <= 86_400
         ? configuredTtl
         : DEFAULT_TOKEN_TTL_SECONDS;
+  }
+
+  async getMe(userId: number) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        fullName: true,
+        firstName: true,
+        lastName: true,
+        nickname: true,
+        email: true,
+        role: true,
+        isActive: true,
+      },
+    });
+    if (!user) throw new NotFoundException('User not found');
+    return user;
   }
 
   async register(input: RegisterDto) {
@@ -97,6 +125,121 @@ export class AuthService {
     }
   }
 
+  async requestLoginOtp(input: LoginOtpDto) {
+    const email = input.email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({
+      where: { email },
+      select: {
+        id: true,
+        email: true,
+        passwordHash: true,
+        isActive: true,
+      },
+    });
+    if (
+      !user ||
+      !(await verifyPassword(input.password, user.passwordHash))
+    ) {
+      throw new UnauthorizedException('Invalid email or password');
+    }
+    if (!user.isActive) {
+      throw new ForbiddenException(
+        'This account is inactive. Reactivate it before requesting a sign-in code.',
+      );
+    }
+    const otp = String(
+      Math.floor(100000 + Math.random() * 900000),
+    );
+    const otpHash = createHash('sha256')
+      .update(`${user.id}:LOGIN:${otp}`)
+      .digest('hex');
+    await this.prisma.emailVerification.deleteMany({
+      where: { userId: user.id, consumedAt: null },
+    });
+    await this.prisma.emailVerification.create({
+      data: {
+        userId: user.id,
+        email,
+        otpHash,
+        purpose: 'LOGIN',
+        attempts: 0,
+        expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+      },
+    });
+    await appendAuditEntry(this.prisma, {
+      userId: user.id,
+      action: 'LOGIN_OTP_REQUESTED',
+      entityType: 'User',
+      entityId: user.id,
+      details: { email },
+    });
+    return {
+      sent: true,
+      message: 'A 6-digit verification code has been sent.',
+      expiresInSeconds: 300,
+      ...((this.config.get('NODE_ENV') !== 'production' ||
+        this.config.get('DEMO_MODE') !== 'false')
+        ? { devOtp: otp }
+        : {}),
+    };
+  }
+
+  async verifyLoginOtp(input: VerifyLoginOtpDto) {
+    const email = input.email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({
+      where: { email },
+      select: {
+        id: true,
+        email: true,
+        passwordHash: true,
+        role: true,
+        fullName: true,
+        firstName: true,
+        lastName: true,
+        nickname: true,
+        isActive: true,
+      },
+    });
+    if (
+      !user ||
+      !(await verifyPassword(input.password, user.passwordHash))
+    ) {
+      throw new UnauthorizedException('Invalid email or password');
+    }
+    if (!user.isActive) {
+      throw new ForbiddenException('This account is inactive.');
+    }
+    const otpHash = createHash('sha256')
+      .update(`${user.id}:LOGIN:${input.otp}`)
+      .digest('hex');
+    await this.prisma.$transaction(async (tx) => {
+      const record = await tx.emailVerification.findFirst({
+        where: {
+          userId: user.id,
+          consumedAt: null,
+          expiresAt: { gt: new Date() },
+          otpHash,
+        },
+        orderBy: { id: 'desc' },
+      });
+      if (!record) {
+        throw new UnauthorizedException('Invalid or expired sign-in OTP');
+      }
+      await tx.emailVerification.update({
+        where: { id: record.id },
+        data: { consumedAt: new Date(), verifiedAt: new Date() },
+      });
+      await appendAuditEntry(tx, {
+        userId: user.id,
+        action: 'LOGIN_OTP_VERIFIED',
+        entityType: 'User',
+        entityId: user.id,
+        details: { email },
+      });
+    });
+    return this.createLoginResponse(user);
+  }
+
   async login(input: LoginDto) {
     const email = input.email.trim().toLowerCase();
     const user = await this.prisma.user.findUnique({ where: { email } });
@@ -129,6 +272,129 @@ export class AuthService {
     }
 
     return this.createLoginResponse(user);
+  }
+
+  async forgotPassword(input: ForgotPasswordDto) {
+    const email = input.email.trim().toLowerCase();
+    const response = {
+      message:
+        'If an account exists for that email, a 6-digit verification code has been sent.',
+    } as { message: string; devOtp?: string };
+
+    const user = await this.prisma.user.findUnique({ where: { email } });
+    if (!user || !user.isActive) return response;
+
+    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    const otpHash = createHash('sha256').update(`${email}:${otp}`).digest('hex');
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.emailVerification.create({
+        data: {
+          userId: user.id,
+          email,
+          otpHash,
+          purpose: 'PASSWORD_RESET',
+          attempts: 0,
+          expiresAt,
+        },
+      });
+      await appendAuditEntry(tx, {
+        userId: user.id,
+        action: 'PASSWORD_RESET_REQUESTED',
+        entityType: 'User',
+        entityId: user.id,
+        details: { email, expiresAt: expiresAt.toISOString() },
+      });
+    });
+    const key = `nexusbank:password-reset:${email}`;
+    this.otpStore.set(key, { otpHash, expiresAt: expiresAt.getTime() });
+    if (this.redis) {
+      await this.redis.set(key, otpHash, 'EX', 300).catch(() => undefined);
+    }
+
+    const smtpHost = this.config.get<string>('SMTP_HOST');
+    if (smtpHost) {
+      const transporter = nodemailer.createTransport({
+        host: smtpHost,
+        port: Number(this.config.get<string>('SMTP_PORT') ?? 1025),
+        secure: false,
+        auth:
+          this.config.get<string>('SMTP_USER') ||
+          this.config.get<string>('SMTP_PASS')
+            ? {
+                user: this.config.get<string>('SMTP_USER'),
+                pass: this.config.get<string>('SMTP_PASS'),
+              }
+            : undefined,
+      });
+      await transporter.sendMail({
+        from: this.config.get<string>('SMTP_FROM') ?? 'NexusBank <no-reply@nexusbank.local>',
+        to: email,
+        subject: 'NexusBank password reset code',
+        text: `Your NexusBank password reset code is ${otp}. It expires in 5 minutes.`,
+      }).catch(() => undefined);
+    }
+
+    if (this.config.get<string>('NODE_ENV') !== 'production') {
+      response.devOtp = otp;
+    }
+    return response;
+  }
+
+  async resetPassword(input: ResetPasswordDto) {
+    const email = input.email.trim().toLowerCase();
+    const otpHash = createHash('sha256')
+      .update(`${email}:${input.otp}`)
+      .digest('hex');
+    const key = `nexusbank:password-reset:${email}`;
+    const stored = this.otpStore.get(key);
+    const redisHash = this.redis
+      ? await this.redis.get(key).catch(() => null)
+      : null;
+    const effectiveHash = redisHash ?? stored?.otpHash;
+
+    const verification = await this.prisma.emailVerification.findFirst({
+      where: {
+        email,
+        otpHash,
+        consumedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      orderBy: { createdAt: 'desc' },
+      include: { user: true },
+    });
+    if (
+      !verification ||
+      !effectiveHash ||
+      effectiveHash !== otpHash ||
+      verification.expiresAt.getTime() < Date.now()
+    ) {
+      throw new BadRequestException('The verification code is invalid or has expired');
+    }
+
+    const passwordHash = await hashPassword(input.newPassword);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${verification.userId} FOR UPDATE`;
+      await tx.user.update({
+        where: { id: verification.userId },
+        data: { passwordHash },
+      });
+      await tx.emailVerification.update({
+        where: { id: verification.id },
+        data: { consumedAt: new Date(), verifiedAt: new Date() },
+      });
+      await appendAuditEntry(tx, {
+        userId: verification.userId,
+        action: 'PASSWORD_RESET_COMPLETED',
+        entityType: 'User',
+        entityId: verification.userId,
+        details: { email },
+      });
+    });
+    this.otpStore.delete(key);
+    if (this.redis) await this.redis.del(key).catch(() => undefined);
+    return { reset: true };
   }
 
   async deactivateSelf(

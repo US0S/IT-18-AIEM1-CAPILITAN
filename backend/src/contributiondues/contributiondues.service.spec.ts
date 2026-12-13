@@ -68,6 +68,28 @@ describe('ContributionduesService', () => {
     });
   });
 
+  it('rejects contribution payments for archived group wallets', async () => {
+    prisma.contributionDue.findUnique.mockResolvedValue({
+      id: 12,
+      groupId: 4,
+      amount: new Prisma.Decimal(100),
+    });
+    prisma.groupWallet.findUnique.mockResolvedValue({
+      id: 4,
+      status: 'archived',
+    });
+
+    await expect(
+      service.pay(12, { accountId: 5 }, 'payment-key', {
+        id: 7,
+        email: 'member@example.com',
+        role: 'member',
+      }),
+    ).rejects.toThrow(
+      'Archived group wallets cannot accept contribution payments',
+    );
+  });
+
   it('records a contribution payment and links it to the due', async () => {
     const due = {
       id: 12,
@@ -81,6 +103,10 @@ describe('ContributionduesService', () => {
       balance: new Prisma.Decimal(300),
     };
     prisma.contributionDue.findUnique.mockResolvedValue(due);
+    prisma.groupWallet.findUnique.mockResolvedValue({
+      id: 4,
+      status: 'active',
+    });
     prisma.groupMember.findUnique.mockResolvedValue({ id: 1 });
     prisma.account.findUnique.mockResolvedValue(account);
     prisma.transaction.findUnique.mockResolvedValue(null);

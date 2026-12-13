@@ -7,11 +7,12 @@ import {
   HttpStatus,
   Injectable,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { PaymentStatus, Prisma } from '../generated/prisma/client';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
@@ -21,6 +22,11 @@ import { TransactionsQueryDto } from './dto/transactions-query.dto';
 import { XenditWebhookDto } from './dto/xendit-webhook.dto';
 import { appendAuditEntry } from '../auditlogs/audit-chain';
 import { XENDIT_INVOICE_DEFAULTS } from './xendit.config';
+import { OtpPolicyService } from '../auth/otp-policy.service';
+import {
+  AccountWithdrawalDto,
+  ConfirmAccountWithdrawalDto,
+} from './dto/account-withdrawal.dto';
 
 type ProviderObject = Record<string, unknown>;
 type PayoutDestination = {
@@ -57,7 +63,284 @@ export class XenditService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    @Optional() private readonly otpPolicy?: OtpPolicyService,
   ) {}
+
+  async deposit(
+    accountId: number | null,
+    input: CashInDto,
+    idempotencyKey: string | undefined,
+    requester: AuthenticatedUser,
+  ) {
+    return this.cashIn(accountId, input, idempotencyKey, requester);
+  }
+
+  async requestAccountWithdrawalOtp(
+    accountId: number | null,
+    input: AccountWithdrawalDto,
+    requester: AuthenticatedUser,
+  ) {
+    if (requester.role.toLowerCase() === 'admin') {
+      throw new ForbiddenException('Administrators cannot initiate account withdrawals');
+    }
+    const resolvedAccountId = await this.resolvePersonalAccountId(accountId, requester.id);
+    const account = await this.prisma.account.findUnique({
+      where: { id: resolvedAccountId },
+      select: { id: true, userId: true, status: true, balance: true },
+    });
+    if (!account || account.userId !== requester.id) {
+      throw new ForbiddenException('You can only withdraw from your own account');
+    }
+    if (account.status !== 'active') throw new BadRequestException('Account is not active');
+    const value = new Prisma.Decimal(input.amount);
+    if (account.balance.lt(value)) throw new BadRequestException('Insufficient account balance');
+
+    const otp = this.otpPolicy?.generateSixDigitOtp()
+      ?? String(Math.floor(100000 + Math.random() * 900000));
+    const payload = `${resolvedAccountId}:${input.amount}:${input.destinationType ?? 'EXTERNAL'}:${input.channel ?? ''}:${input.accountHolderName?.trim() ?? ''}:${input.accountNumber?.trim() ?? ''}:${input.recipientIdentifier?.trim().toLowerCase() ?? ''}:${input.note?.trim() ?? ''}`;
+    const otpHash = this.otpPolicy?.hashOtp(requester.id, 'ACCOUNT_WITHDRAWAL', otp, payload)
+      ?? createHash('sha256').update(`${requester.id}:ACCOUNT_WITHDRAWAL:${payload}:${otp}`).digest('hex');
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+    await this.prisma.emailVerification.deleteMany({
+      where: { userId: requester.id, consumedAt: null },
+    });
+    await this.prisma.emailVerification.create({
+      data: {
+        userId: requester.id,
+        email: requester.email,
+        otpHash,
+        purpose: 'ACCOUNT_WITHDRAWAL',
+        attempts: 0,
+        expiresAt,
+      },
+    });
+    await this.appendAudit(
+      this.prisma,
+      requester.id,
+      'ACCOUNT_WITHDRAWAL',
+      'Transaction',
+      resolvedAccountId,
+      this.otpPolicy?.getRiskPolicy('ACCOUNT_WITHDRAWAL', input.amount)
+        ?? { otpRequired: true, reason: 'OTP required because funds are being withdrawn outside NexusBank.' },
+    );
+    return {
+      message: 'A 6-digit withdrawal verification code was requested.',
+      expiresAt,
+      ...((this.config?.get('NODE_ENV') !== 'production' ||
+        this.config?.get('DEMO_MODE') !== 'false')
+        ? { devOtp: otp }
+        : {}),
+    };
+  }
+
+  async confirmAccountWithdrawal(
+    accountId: number | null,
+    input: ConfirmAccountWithdrawalDto,
+    idempotencyKey: string | undefined,
+    requester: AuthenticatedUser,
+  ) {
+    if (requester.role.toLowerCase() === 'admin') {
+      throw new ForbiddenException('Administrators cannot initiate account withdrawals');
+    }
+    const resolvedAccountId = await this.resolvePersonalAccountId(accountId, requester.id);
+    const payload = `${resolvedAccountId}:${input.amount}:${input.destinationType ?? 'EXTERNAL'}:${input.channel ?? ''}:${input.accountHolderName?.trim() ?? ''}:${input.accountNumber?.trim() ?? ''}:${input.recipientIdentifier?.trim().toLowerCase() ?? ''}:${input.note?.trim() ?? ''}`;
+    const otpHash = this.otpPolicy?.hashOtp(requester.id, 'ACCOUNT_WITHDRAWAL', input.otp, payload)
+      ?? createHash('sha256').update(`${requester.id}:ACCOUNT_WITHDRAWAL:${payload}:${input.otp}`).digest('hex');
+
+    if (input.destinationType === 'NEXUS_ACCOUNT') {
+      if (!input.recipientIdentifier?.trim()) {
+        throw new BadRequestException('recipientIdentifier is required for NexusBank account transfers');
+      }
+      return this.confirmNexusAccountTransfer(
+        resolvedAccountId,
+        input,
+        otpHash,
+        requester,
+      );
+    }
+
+    if (!input.channel) {
+      throw new BadRequestException('channel is required for external withdrawals');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "accounts" WHERE "id" = ${resolvedAccountId} FOR UPDATE`;
+      const account = await tx.account.findUnique({
+        where: { id: resolvedAccountId },
+        select: { id: true, userId: true, status: true, balance: true },
+      });
+      if (!account || account.userId !== requester.id) {
+        throw new ForbiddenException('You can only withdraw from your own account');
+      }
+      if (account.status !== 'active') throw new BadRequestException('Account is not active');
+      if (account.balance.lt(new Prisma.Decimal(input.amount))) {
+        throw new BadRequestException('Insufficient account balance');
+      }
+      const record = await tx.emailVerification.findFirst({
+        where: {
+          userId: requester.id,
+          consumedAt: null,
+          expiresAt: { gt: new Date() },
+          otpHash,
+        },
+        orderBy: { id: 'desc' },
+      });
+      if (!record) throw new UnauthorizedException('Invalid or expired withdrawal OTP');
+      await tx.emailVerification.update({
+        where: { id: record.id },
+        data: { consumedAt: new Date(), verifiedAt: new Date() },
+      });
+    });
+
+    const externalInput = {
+      amount: input.amount,
+      channelCode: input.channel as 'PH_GCASH' | 'PH_PAYMAYA' | 'PH_BDO' | 'PH_BPI',
+      accountHolderName: input.accountHolderName,
+      accountNumber: input.accountNumber,
+    };
+    return this.cashOut(
+      resolvedAccountId,
+      input.amount,
+      externalInput,
+      idempotencyKey,
+      requester,
+    );
+  }
+
+  private async confirmNexusAccountTransfer(
+    senderAccountId: number,
+    input: ConfirmAccountWithdrawalDto,
+    otpHash: string,
+    requester: AuthenticatedUser,
+  ) {
+    const identifier = input.recipientIdentifier!.trim();
+    let recipientAccount: any = await this.prisma.account.findFirst({
+      where: {
+        accountNumber: { equals: identifier, mode: 'insensitive' },
+        status: { equals: 'active', mode: 'insensitive' },
+      },
+      include: { user: { select: { id: true, fullName: true, firstName: true, lastName: true, nickname: true, email: true, isActive: true } } },
+    });
+    if (!recipientAccount) {
+      const recipientUser = await this.prisma.user.findUnique({
+        where: { email: identifier.toLowerCase() },
+        select: {
+          id: true, fullName: true, firstName: true, lastName: true,
+          nickname: true, email: true, isActive: true,
+          accounts: { where: { status: { equals: 'active', mode: 'insensitive' } }, take: 1 },
+        },
+      });
+      if (recipientUser?.isActive && recipientUser.accounts[0]) {
+        recipientAccount = {
+          ...recipientUser.accounts[0],
+          user: recipientUser,
+        } as unknown;
+      }
+    }
+    if (!recipientAccount?.user || !recipientAccount.user.isActive ||
+      recipientAccount.status.toLowerCase() !== 'active') {
+      throw new NotFoundException('NexusBank account not found');
+    }
+    if (recipientAccount.user.id === requester.id) {
+      throw new BadRequestException('You cannot transfer funds to your own personal account.');
+    }
+    if (recipientAccount.id === senderAccountId) {
+      throw new BadRequestException('You cannot transfer funds to your own personal account.');
+    }
+
+    const senderName = requester.email;
+    const recipientName = recipientAccount.user.nickname ||
+      [recipientAccount.user.firstName, recipientAccount.user.lastName].filter(Boolean).join(' ') ||
+      recipientAccount.user.fullName;
+    const amount = new Prisma.Decimal(input.amount);
+    const senderReference = `WDR-${randomUUID()}`;
+    const recipientReference = `DEP-${randomUUID()}`;
+
+    return this.prisma.$transaction(async (tx) => {
+      const ids = [senderAccountId, recipientAccount!.id].sort((a, b) => a - b);
+      await tx.$queryRaw`SELECT "id" FROM "accounts" WHERE "id" = ${ids[0]} FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "accounts" WHERE "id" = ${ids[1]} FOR UPDATE`;
+
+      const record = await tx.emailVerification.findFirst({
+        where: {
+          userId: requester.id,
+          consumedAt: null,
+          expiresAt: { gt: new Date() },
+          otpHash,
+        },
+        orderBy: { id: 'desc' },
+      });
+      if (!record) throw new UnauthorizedException('Invalid or expired withdrawal OTP');
+      await tx.emailVerification.update({
+        where: { id: record.id },
+        data: { consumedAt: new Date(), verifiedAt: new Date() },
+      });
+
+      const sender = await tx.account.findUnique({ where: { id: senderAccountId } });
+      const recipient = await tx.account.findUnique({ where: { id: recipientAccount!.id } });
+      if (!sender || sender.userId !== requester.id) {
+        throw new ForbiddenException('You can only withdraw from your own account');
+      }
+      if (!recipient || recipient.status.toLowerCase() !== 'active') {
+        throw new NotFoundException('Recipient NexusBank account not found');
+      }
+      if (sender.balance.lt(amount)) throw new BadRequestException('Insufficient account balance');
+
+      await tx.account.update({
+        where: { id: sender.id },
+        data: { balance: { decrement: amount } },
+      });
+      await tx.account.update({
+        where: { id: recipient.id },
+        data: { balance: { increment: amount } },
+      });
+      await tx.transaction.create({
+        data: {
+          type: 'WITHDRAWAL',
+          amount,
+          status: 'success',
+          paymentStatus: PaymentStatus.COMPLETED,
+          accountId: sender.id,
+          referenceNo: senderReference,
+          statusNote: input.note?.trim() ||
+            `Transfer to ${recipientName} (${recipient.accountNumber})`,
+        },
+      });
+      await tx.transaction.create({
+        data: {
+          type: 'DEPOSIT',
+          amount,
+          status: 'success',
+          paymentStatus: PaymentStatus.COMPLETED,
+          accountId: recipient.id,
+          referenceNo: recipientReference,
+          statusNote: `Transfer from ${senderName}`,
+        },
+      });
+      await this.appendAudit(
+        tx,
+        requester.id,
+        'PEER_ACCOUNT_TRANSFER',
+        'Transaction',
+        sender.id,
+        {
+          recipientUserId: recipient.userId,
+          recipientAccountNumber: recipient.accountNumber,
+          amount: amount.toFixed(2),
+          senderReference,
+          recipientReference,
+        },
+      );
+      return {
+        paymentStatus: 'COMPLETED',
+        referenceNo: senderReference,
+        amount: amount.toFixed(2),
+        destinationType: 'NEXUS_ACCOUNT',
+        recipientName,
+        recipientAccountNumber: recipient.accountNumber,
+      };
+    });
+  }
 
   async cashIn(
     accountId: number | null,
@@ -75,7 +358,7 @@ export class XenditService {
       where: { idempotencyKey: key },
     });
     if (existing) {
-      this.assertSameOperation(existing, 'cash_in', accountId, input.amount);
+      this.assertSameOperation(existing, ['cash_in', 'CASH_IN', 'deposit', 'DEPOSIT'], accountId, input.amount);
       if (existing.paymentChannel !== paymentMethod) {
         throw new ConflictException(
           'Idempotency-Key was already used with different payment options',
@@ -91,7 +374,7 @@ export class XenditService {
     if (!ledger) {
       try {
         ledger = await this.prisma.$transaction(async (tx) => {
-          const referenceNo = `CI-${randomUUID()}`;
+          const referenceNo = `DEP-${randomUUID()}`;
           const account = await tx.account.findUnique({
             where: { id: accountId },
           });
@@ -107,7 +390,7 @@ export class XenditService {
 
           const transaction = await tx.transaction.create({
             data: {
-              type: 'cash_in',
+              type: 'deposit',
               amount: new Prisma.Decimal(input.amount),
               status: 'pending',
               paymentStatus: PaymentStatus.PENDING,
@@ -137,7 +420,7 @@ export class XenditService {
           where: { idempotencyKey: key },
         });
         if (!ledger) throw error;
-        this.assertSameOperation(ledger, 'cash_in', accountId, input.amount);
+        this.assertSameOperation(ledger, ['cash_in', 'CASH_IN', 'deposit', 'DEPOSIT'], accountId, input.amount);
         if (ledger.paymentChannel !== paymentMethod) {
           throw new ConflictException(
             'Idempotency-Key was already used with different payment options',
@@ -214,7 +497,7 @@ export class XenditService {
     const ledger = await this.prisma.transaction.findFirst({
       where: {
         referenceNo,
-        type: 'cash_in',
+        type: { in: ['cash_in', 'deposit', 'CASH_IN', 'DEPOSIT'] },
         account: { userId: requester.id },
       },
     });
@@ -263,7 +546,7 @@ export class XenditService {
         await this.appendAudit(
           tx,
           account.userId,
-          'cash_in.completed',
+          'ACCOUNT_DEPOSIT_COMPLETED',
           'Transaction',
           current.id,
           { referenceNo, source: 'xendit_invoice_sync', status: invoiceStatus },
@@ -348,7 +631,7 @@ export class XenditService {
       where: { idempotencyKey: key },
     });
     if (ledger) {
-      this.assertSameOperation(ledger, 'cash_out', accountId, amount);
+      this.assertSameOperation(ledger, ['cash_out', 'CASH_OUT', 'account_withdrawal', 'ACCOUNT_WITHDRAWAL'], accountId, amount);
       this.assertPayoutOptionsMatch(ledger, destination);
       if (ledger.paymentStatus !== PaymentStatus.PENDING) {
         return this.toPaymentResponse(ledger);
@@ -380,12 +663,12 @@ export class XenditService {
           });
           const transaction = await tx.transaction.create({
             data: {
-              type: 'cash_out',
+              type: 'account_withdrawal',
               amount: value,
               status: 'pending',
               paymentStatus: PaymentStatus.PENDING,
               accountId,
-              referenceNo: `CO-${randomUUID()}`,
+              referenceNo: `WDR-${randomUUID()}`,
               idempotencyKey: key,
               payoutChannel: destination.channelCode,
               payoutDetailsHash: this.payoutDetailsHash(destination),
@@ -410,7 +693,7 @@ export class XenditService {
           where: { idempotencyKey: key },
         });
         if (!ledger) throw error;
-        this.assertSameOperation(ledger, 'cash_out', accountId, amount);
+        this.assertSameOperation(ledger, ['cash_out', 'CASH_OUT', 'account_withdrawal', 'ACCOUNT_WITHDRAWAL'], accountId, amount);
         this.assertPayoutOptionsMatch(ledger, destination);
         if (ledger.paymentStatus !== PaymentStatus.PENDING) {
           return this.toPaymentResponse(ledger);
@@ -665,7 +948,7 @@ export class XenditService {
         await this.appendAudit(
           tx,
           actorId,
-          'cash_out.completed',
+          'ACCOUNT_WITHDRAWAL_COMPLETED',
           'Transaction',
           ledger.id,
           {
@@ -858,7 +1141,7 @@ export class XenditService {
       await this.appendAudit(
         tx,
         account.userId,
-        'CASH_OUT_COMPLETED',
+        'ACCOUNT_WITHDRAWAL_COMPLETED',
         'Transaction',
         ledger.id,
         {
@@ -1143,12 +1426,13 @@ export class XenditService {
 
   private assertSameOperation(
     existing: Prisma.TransactionGetPayload<object>,
-    type: string,
+    type: string | readonly string[],
     accountId: number,
     amount: number,
   ) {
+    const types = typeof type === 'string' ? [type] : type;
     if (
-      existing.type !== type ||
+      !types.includes(existing.type) ||
       existing.accountId !== accountId ||
       !existing.amount.equals(new Prisma.Decimal(amount))
     ) {

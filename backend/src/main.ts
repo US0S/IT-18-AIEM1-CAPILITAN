@@ -27,6 +27,7 @@ async function bootstrap() {
       'Authorization',
       'Idempotency-Key',
       'x-callback-token',
+      'X-Savings-Token',
     ],
   });
   app.useGlobalPipes(
