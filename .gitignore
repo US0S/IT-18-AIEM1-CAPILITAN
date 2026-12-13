@@ -33,3 +33,5 @@ backend/src/generated/prisma/
 *.log
 npm-debug.log*
 .DS_Store
+.vercel
+.env*

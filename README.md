@@ -47,36 +47,38 @@ which requires two eligible member approvals before the member is removed.
 3. In one terminal, from `backend/`, run:
 
    ```powershell
-   cd backend
    npm install
-   npm run prisma:migrate:deploy
-   npm run prisma:generate
-   ```
-
-4. Start the API:
-
-   ```powershell
+   npx prisma validate
+   npx prisma generate
+   npx prisma migrate dev
+   npm run build
    npm run start:dev
    ```
 
-5. Verify the public health endpoint:
+4. In a second terminal, from `frontend/`, run:
 
    ```powershell
-   curl.exe http://localhost:3000/api
+   npm ci
+   npm run dev
    ```
 
    Nuxt serves the UI on `http://localhost:3001` and sends API calls to
    `NUXT_PUBLIC_API_BASE_URL` (`http://localhost:3000/api` in the frontend
    environment example).
 
-Run Prisma validation separately when changing the schema:
+5. Verify the public health endpoint with
+   `curl.exe http://localhost:3000/api`.
 
-```powershell
-npx prisma validate --config ./prisma.config.ts
-npx prisma generate --config ./prisma.config.ts
-```
+## Verification
 
-## Xendit Integration
+From `backend/`, run `npx prisma validate`, `npx prisma generate`,
+`npm run build`, and `npm test -- --ci --runInBand --forceExit`.
+From `frontend/`, run `npm ci`, `npm run typecheck`, and `npm run build`.
+The Postman files in `backend/postman/` exercise implemented API routes,
+including the vault, contribution payment/status, withdrawal governance,
+receipt, and audit-chain flows. The runbook documents Xendit prerequisites.
+Do not describe a Postman run as passing until the API and
+database have actually been started and the collection has been executed.
 
 The Xendit deposit, withdrawal, reconciliation, and webhook paths are documented
 in [`backend/docs/XENDIT_INTEGRATION.md`](backend/docs/XENDIT_INTEGRATION.md).
