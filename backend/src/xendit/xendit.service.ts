@@ -1533,16 +1533,16 @@ export class XenditService {
 
   private invoiceReturnUrl(status: 'success' | 'failed', referenceNo: string) {
     const frontendUrl = this.config.get<string>('FRONTEND_URL');
-    const configuredUrl =
-      status === 'success'
-        ? XENDIT_INVOICE_DEFAULTS.successReturnUrl
-        : XENDIT_INVOICE_DEFAULTS.failureReturnUrl;
-    const url = new URL(configuredUrl);
-    if (frontendUrl) {
-      const frontend = new URL(frontendUrl);
-      url.protocol = frontend.protocol;
-      url.host = frontend.host;
+    if (!frontendUrl) {
+      throw new ServiceUnavailableException(
+        'FRONTEND_URL must be configured before creating payment invoices',
+      );
     }
+    const returnPath =
+      status === 'success'
+        ? XENDIT_INVOICE_DEFAULTS.successReturnPath
+        : XENDIT_INVOICE_DEFAULTS.failureReturnPath;
+    const url = new URL(returnPath, frontendUrl);
     url.searchParams.set('referenceNo', referenceNo);
     return url.toString();
   }
