@@ -1,4 +1,5 @@
 import type { LedgerTransaction, TransactionDetail } from '~/types/api';
+import { transactionItems } from '~/utils/transaction-response';
 
 export const useTransactionsStore = defineStore('transactions', () => {
   const api = useApi();
@@ -8,7 +9,8 @@ export const useTransactionsStore = defineStore('transactions', () => {
   async function fetchTransactions() {
     loading.value = true;
     try {
-      transactions.value = await api<LedgerTransaction[]>('/transactions');
+      const response = await api<unknown>('/transactions');
+      transactions.value = transactionItems(response);
       return transactions.value;
     } finally {
       loading.value = false;

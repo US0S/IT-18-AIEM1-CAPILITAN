@@ -7,6 +7,7 @@ import type {
   TransactionDetail,
 } from '~/types/api';
 import type { AdminUserProfile, AuthUser } from '~/types/auth';
+import { transactionItems } from '~/utils/transaction-response';
 
 export const useAdminStore = defineStore('admin', () => {
   const api = useApi();
@@ -66,7 +67,8 @@ export const useAdminStore = defineStore('admin', () => {
   }
 
   async function fetchTransactions() {
-    transactions.value = await api<LedgerTransaction[]>('/transactions');
+    const response = await api<unknown>('/transactions');
+    transactions.value = transactionItems(response);
     return transactions.value;
   }
 
