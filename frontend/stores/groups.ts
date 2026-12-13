@@ -6,6 +6,49 @@ interface CreateGroupInput {
   approvalsRequired: number;
 }
 
+function isGroupWallet(value: unknown): value is GroupWallet {
+  if (typeof value !== 'object' || value === null) return false;
+  return (
+    'id' in value &&
+    typeof value.id === 'number' &&
+    'name' in value &&
+    typeof value.name === 'string' &&
+    'ownerId' in value &&
+    typeof value.ownerId === 'number' &&
+    'inviteCode' in value &&
+    typeof value.inviteCode === 'string' &&
+    'approvalsRequired' in value &&
+    typeof value.approvalsRequired === 'number' &&
+    'balance' in value &&
+    (typeof value.balance === 'number' || typeof value.balance === 'string') &&
+    'status' in value &&
+    typeof value.status === 'string' &&
+    'members' in value &&
+    Array.isArray(value.members)
+  );
+}
+
+function isGroupWalletPage(value: unknown): value is { items: unknown[] } {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'items' in value &&
+    Array.isArray(value.items)
+  );
+}
+
+function groupWalletItems(response: unknown): GroupWallet[] {
+  const items = Array.isArray(response)
+    ? response
+    : isGroupWalletPage(response)
+      ? response.items
+      : null;
+  if (!items || !items.every(isGroupWallet)) {
+    throw new Error('The group-wallet API returned an unexpected response.');
+  }
+  return items;
+}
+
 function normalizeGroup(group: GroupWallet): GroupWallet {
   const members = Array.isArray(group.members) ? group.members : [];
   const configuredApprovalsRequired =
@@ -37,7 +80,8 @@ export const useGroupsStore = defineStore('groups', () => {
   async function fetchGroups() {
     loading.value = true;
     try {
-      const fetched = await api<GroupWallet[]>('/groupwallets');
+      const response = await api<unknown>('/groupwallets');
+      const fetched = groupWalletItems(response);
       groups.value = fetched.map(normalizeGroup);
       return groups.value;
     } finally {

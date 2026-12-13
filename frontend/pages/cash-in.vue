@@ -1,5 +1,9 @@
 <script setup lang="ts">
 definePageMeta({ middleware: 'auth' });
-await navigateTo('/deposit', { redirectCode: 301 });
+const route = useRoute();
+await navigateTo(
+  { path: '/deposit', query: route.query },
+  { redirectCode: 302 },
+);
 </script>
 
