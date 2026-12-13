@@ -15,6 +15,15 @@ const TEST_SIGNING_SECRET =
 
 jest.setTimeout(15000);
 
+function expectTokenResponse(
+  result: Awaited<ReturnType<AuthService['login']>>,
+) {
+  if ('requiresReactivation' in result) {
+    throw new Error('Expected login to return an access token');
+  }
+  return result;
+}
+
 describe('AuthService', () => {
   let service: AuthService;
   let prisma: ReturnType<typeof createMockPrismaService>;
@@ -107,10 +116,12 @@ describe('AuthService', () => {
       isActive: true,
       passwordHash: await hashPassword(password),
     });
-    const result = await service.login({
-      email: ' MEMBER@example.com ',
-      password,
-    });
+    const result = expectTokenResponse(
+      await service.login({
+        email: ' MEMBER@example.com ',
+        password,
+      }),
+    );
 
     expect(result.tokenType).toBe('Bearer');
     expect(result.accessToken.split('.')).toHaveLength(3);
@@ -128,10 +139,12 @@ describe('AuthService', () => {
       isActive: true,
       passwordHash: await hashPassword(password),
     });
-    const { accessToken } = await service.login({
-      email: 'member@example.com',
-      password,
-    });
+    const { accessToken } = expectTokenResponse(
+      await service.login({
+        email: 'member@example.com',
+        password,
+      }),
+    );
 
     await expect(service.logout(7, `Bearer ${accessToken}`)).resolves.toEqual({
       message: 'Logged out successfully',
@@ -181,14 +194,18 @@ describe('AuthService', () => {
       passwordHash: await hashPassword(password),
     });
 
-    const first = await service.login({
-      email: 'member@example.com',
-      password,
-    });
-    const second = await service.login({
-      email: 'member@example.com',
-      password,
-    });
+    const first = expectTokenResponse(
+      await service.login({
+        email: 'member@example.com',
+        password,
+      }),
+    );
+    const second = expectTokenResponse(
+      await service.login({
+        email: 'member@example.com',
+        password,
+      }),
+    );
 
     expect(first.accessToken).not.toEqual(second.accessToken);
   });
@@ -286,10 +303,12 @@ describe('AuthService', () => {
       nickname: 'Tester',
     };
     prisma.user.findUnique.mockResolvedValue(user);
-    const { accessToken } = await service.login({
-      email: user.email,
-      password,
-    });
+    const { accessToken } = expectTokenResponse(
+      await service.login({
+        email: user.email,
+        password,
+      }),
+    );
 
     await expect(
       service.deactivateSelf(14, password, `Bearer ${accessToken}`),

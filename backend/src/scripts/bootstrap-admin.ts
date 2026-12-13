@@ -3,19 +3,20 @@ import { config as loadEnv } from 'dotenv';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../generated/prisma/client';
 import { upsertBootstrapAdmin } from '../auth/admin-bootstrap';
+import { getMigrationDatabaseUrl } from '../prisma/database-url';
 
 loadEnv({
   path: [resolve(process.cwd(), '../.env'), resolve(process.cwd(), '.env')],
 });
 
 async function bootstrapAdmin() {
-  const connectionString = process.env.DATABASE_URL;
+  const connectionString = getMigrationDatabaseUrl();
   const email = process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
   const fullName = process.env.BOOTSTRAP_ADMIN_NAME?.trim() || 'Administrator';
   const password = process.env.BOOTSTRAP_ADMIN_PASSWORD;
-  if (!connectionString || !email || !password || password.length < 12) {
+  if (!email || !password || password.length < 12) {
     throw new Error(
-      'DATABASE_URL, BOOTSTRAP_ADMIN_EMAIL, and a 12+ character BOOTSTRAP_ADMIN_PASSWORD are required',
+      'BOOTSTRAP_ADMIN_EMAIL and a 12+ character BOOTSTRAP_ADMIN_PASSWORD are required',
     );
   }
 

@@ -17,6 +17,7 @@ import { XenditModule } from './xendit/xendit.module';
 import { SavingsvaultsModule } from './savingsvaults/savingsvaults.module';
 import { ReceiptsModule } from './receipts/receipts.module';
 import { AdminModule } from './admin/admin.module';
+import { getRuntimeDatabaseUrl } from './prisma/database-url';
 
 function validateEnvironment(config: Record<string, unknown>) {
   const getValue = (name: string) => {
@@ -24,17 +25,12 @@ function validateEnvironment(config: Record<string, unknown>) {
     return typeof value === 'string' && value.trim() ? value.trim() : undefined;
   };
 
-  const databaseUrl = getValue('DATABASE_URL');
-  if (!databaseUrl) {
-    throw new Error('DATABASE_URL must be configured');
-  }
   try {
-    const parsedDatabaseUrl = new URL(databaseUrl);
-    if (!['postgres:', 'postgresql:'].includes(parsedDatabaseUrl.protocol)) {
-      throw new Error();
-    }
-  } catch {
-    throw new Error('DATABASE_URL must be a valid PostgreSQL connection URL');
+    getRuntimeDatabaseUrl(config);
+  } catch (error) {
+    throw new Error(
+      error instanceof Error ? error.message : 'A PostgreSQL URL must be configured',
+    );
   }
 
   const jwtSecret = getValue('JWT_SECRET') ?? getValue('AUTH_JWT_SECRET');

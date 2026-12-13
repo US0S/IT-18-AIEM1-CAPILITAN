@@ -5,9 +5,11 @@
   "author": "",
   "private": true,
   "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22 <27"
+  },
   "scripts": {
-    "build": "nest build",
-    "prebuild": "npm run prisma:generate",
+    "build": "npm run prisma:generate && nest build && npm run typecheck:vercel",
     "deploy": "nest deploy",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "prisma:generate": "prisma generate --config ./prisma.config.ts",
@@ -22,18 +24,20 @@
     "start:prod": "node dist/main",
     "lint": "oxlint src/ test/",
     "typecheck": "tsc --noEmit --incremental false --project tsconfig.json --module ESNext --moduleResolution Bundler",
+    "typecheck:vercel": "tsc --noEmit --incremental false --project tsconfig.vercel.json",
     "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config ./jest.config.ts",
     "test:watch": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --watch",
     "test:cov": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --coverage",
     "test:debug": "node --experimental-vm-modules --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json"
   },
+  "postinstall": "npm run prisma:generate",
   "dependencies": {
-    "@nestjs/common": "^12.0.1",
-    "@nestjs/config": "^12.1.1",
-    "@nestjs/core": "^12.0.1",
-    "@nestjs/mapped-types": "*",
-    "@nestjs/platform-express": "^12.0.1",
+    "@nestjs/common": "^11.2.12",
+    "@nestjs/config": "^4.0.4",
+    "@nestjs/core": "^11.2.12",
+    "@nestjs/mapped-types": "^2.1.1",
+    "@nestjs/platform-express": "^11.0.0",
     "@prisma/adapter-pg": "^7.10.0",
     "@prisma/client": "^7.10.0",
     "bcryptjs": "^3.0.3",
@@ -47,10 +51,10 @@
     "rxjs": "^7.8.1"
   },
   "devDependencies": {
-    "@nestjs/cli": "^12.0.0",
+    "@nestjs/cli": "^11.0.0",
     "@nestjs/mau": "^0.2.6",
-    "@nestjs/schematics": "^12.0.0",
-    "@nestjs/testing": "^12.0.1",
+    "@nestjs/schematics": "^11.0.0",
+    "@nestjs/testing": "^11.0.0",
     "@types/express": "^5.0.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^24.0.0",

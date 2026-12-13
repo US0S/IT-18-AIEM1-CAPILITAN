@@ -1,74 +1,50 @@
-# NexusBank Backend
+# NexusBank
 
-NexusBank is a NestJS and Prisma API for managing personal and group savings.
-It provides authentication, personal accounts, group wallets, savings vaults,
-contribution dues, withdrawals, transactions, receipts, audit logs, and Xendit
-sandbox payment integration.
+NexusBank is a NestJS/Prisma API and Nuxt application in `backend/` and
+`frontend/`. Local configuration is centralized in this directory's ignored
+`.env`; the `.env.example` files provide safe templates. The API uses the
+`/api` prefix.
 
-All application routes are mounted under `/api` on port `3000` by default.
+## Monorepo structure
 
-## Technology Stack
+- `.env.example` — grouped, non-secret defaults shared by both applications.
+- `.gitignore` — excludes local credentials, dependencies, and build output.
+- `.github/workflows/ci.yml` — validates/builds/tests the backend and type-checks/
+  builds the frontend on pushes and pull requests.
+- `backend/src/` — NestJS modules for authentication, accounts, groups,
+  contribution dues/payments, savings vaults, withdrawals, receipts,
+  transactions, audit logs, and Xendit.
+- `backend/prisma/` — PostgreSQL schema and migrations; `prisma.config.ts`
+  loads the root `.env` before Prisma CLI commands.
+- `backend/src/common/testing/test-mocks.ts` — reusable dependency mocks for
+  isolated Jest service/controller tests.
+- `backend/postman/` — importable Collection v2.1, local environment template,
+  and API coverage/runbook.
+- `frontend/nuxt.config.ts` — loads the root `.env` and exposes only the public
+  API base URL to the browser.
+- `frontend/stores/auth.ts`, `frontend/composables/` — SSR-safe cookie-backed
+  auth state, typed API access, status handling, idempotency headers, and PHP
+  formatting.
+- `frontend/pages/`, `frontend/layouts/`, `frontend/components/` — public,
+  member, and administrator screens with responsive navigation.
 
-- NestJS
-- TypeScript
-- Prisma ORM
-- PostgreSQL
-- JWT authentication and bcrypt password hashing
-- Jest for unit and end-to-end tests
-- Xendit sandbox APIs
+Group members can join active wallets with a case-insensitive invitation code
+through `POST /api/groupmembers/join`; joins are audited and the group list
+includes the code for wallet members. Savings vault creation enforces a limit
+of three active vaults per user; closing an empty vault releases a slot.
+Group withdrawal approvals are capped to the number of eligible non-requester
+members. Wallet owners can edit wallet settings and initiate member removal,
+which requires two eligible member approvals before the member is removed.
 
-## Project Structure
+## Local setup
 
-```text
-.
-|-- .env.example          # Local environment template
-|-- backend/
-|   |-- docs/             # Integration documentation
-|   |-- postman/          # Postman collection, environment, and runbook
-|   |-- prisma/           # Database schema and migrations
-|   |-- src/              # NestJS modules and application services
-|   |-- test/             # End-to-end tests
-|   `-- package.json      # Backend scripts and dependencies
-`-- README.md
-```
-
-## Main Features
-
-- Member registration, login, password reset, logout, and profile management
-- Personal account and balance management
-- Group wallet creation and case-insensitive invitation codes
-- Member join, removal, and approval governance
-- Savings vault deposits and withdrawals
-- Contribution dues and recorded payments
-- Withdrawal requests and eligible-member approvals
-- Immutable audit-chain entries
-- PDF, PNG, and JPEG receipt uploads
-- Xendit cash-in, cash-out, reconciliation, and webhook processing
-
-## Prerequisites
-
-- Node.js 20 or newer
-- npm
-- PostgreSQL
-- An optional Xendit sandbox account for payment testing
-
-## Local Setup
-
-1. Copy the environment template:
-
-   ```powershell
-   Copy-Item .env.example .env
-   ```
-
-2. Create a PostgreSQL database named `nexusbank`, then set the database,
-   JWT, and seed values in `.env`.
-
-   ```text
-   DATABASE_URL=postgresql://postgres:password@localhost:5432/nexusbank?schema=public
-   JWT_SECRET=<a-random-secret-at-least-32-characters>
-   ```
-
-3. Install dependencies and apply the database migrations:
+1. Copy `.env.example` to `.env` and set a private JWT secret (at least 32
+   bytes), database credentials, payout fingerprint key, and Xendit sandbox
+   credentials as needed.
+2. Ensure PostgreSQL is running and create the `nexusbank` database. Logout
+   clears the client-side token; a copied bearer token remains valid until it
+   expires (15 minutes by default).
+3. In one terminal, from `backend/`, run:
 
    ```powershell
    cd backend
@@ -89,88 +65,9 @@ All application routes are mounted under `/api` on port `3000` by default.
    curl.exe http://localhost:3000/api
    ```
 
-## Local Sample Accounts
-
-Passwords are never stored in this README or `.env.example`. Set them in the
-ignored project-root `.env`, then use the matching bootstrap or seed command.
-The listed email addresses are configuration examples or seed identities.
-
-| Account                    | Email                | Password environment variable  | Role   | Setup command         |
-| -------------------------- | -------------------- | ------------------------------ | ------ | --------------------- |
-| Local Administrator        | `admin@example.com`  |
-| `BOOTSTRAP_ADMIN_PASSWORD` | Administrator        | `npm run auth:bootstrap-admin` |
-| Sample Member              | `member@example.com` | `SEED_DEFAULT_PASSWORD`        | Member | `npm run prisma:seed` |
-
-Existing Administrator accounts can be bootstrapped with the following credentials:
-| Sample Admin | `admin2@gmail.com` | Password | z9sGsTyXjDbz1q95U-8TrMtXAlKkj7947aC5lX318hc |
-
-For a local administrator, set these values in `.env` before running the
-bootstrap command:
-
-```text
-BOOTSTRAP_ADMIN_EMAIL=admin@example.com
-BOOTSTRAP_ADMIN_NAME=Local Administrator
-BOOTSTRAP_ADMIN_PASSWORD=<a-password-with-at-least-12-characters>
-```
-
-```powershell
-npm run auth:bootstrap-admin
-```
-
-Set `BOOTSTRAP_ADMIN_ON_STARTUP=true` only for development when the
-administrator should also be synchronized during application startup.
-Startup bootstrap is blocked in production.
-
-## API Authentication
-
-Authenticate through:
-
-```text
-POST /api/auth/login
-```
-
-Send the returned bearer token in protected requests:
-
-```text
-Authorization: Bearer <token>
-```
-
-Registration and login OTP endpoints are public. Login resets the account's
-revoked-token state, while logout revokes the current authorization token.
-
-## Available API Areas
-
-| Area                 | Base route                 |
-| -------------------- | -------------------------- |
-| Authentication       | `/api/auth`                |
-| Accounts             | `/api/accounts`            |
-| Users                | `/api/users`               |
-| Group wallets        | `/api/groupwallets`        |
-| Group members        | `/api/groupmembers`        |
-| Contribution dues    | `/api/contributiondues`    |
-| Savings vaults       | `/api/savingsvaults`       |
-| Withdrawal requests  | `/api/withdrawalrequests`  |
-| Withdrawal approvals | `/api/withdrawalapprovals` |
-| Transactions         | `/api/transactions`        |
-| Receipts             | `/api/receipts`            |
-| Audit logs           | `/api/auditlogs`           |
-| Administration       | `/api/admin`               |
-| Xendit               | `/api/xendit`              |
-
-Import `backend/postman/NexusBank_Final_API.postman_collection.json` and select
-`backend/postman/NexusBank_Local.postman_environment.json` for API testing.
-Follow `backend/postman/END_TO_END_RUNBOOK.md` for setup and execution.
-
-## Testing
-
-Run validation and tests from `backend/`:
-
-```powershell
-npm run build
-npm run lint
-npm test -- --ci --runInBand --forceExit
-npm run test:e2e
-```
+   Nuxt serves the UI on `http://localhost:3001` and sends API calls to
+   `NUXT_PUBLIC_API_BASE_URL` (`http://localhost:3000/api` in the frontend
+   environment example).
 
 Run Prisma validation separately when changing the schema:
 
@@ -181,8 +78,41 @@ npx prisma generate --config ./prisma.config.ts
 
 ## Xendit Integration
 
-Cash-in, cash-out, reconciliation, and webhook setup is documented in
-[`backend/docs/XENDIT_INTEGRATION.md`](backend/docs/XENDIT_INTEGRATION.md).
-Configure the sandbox credentials and webhook token in `.env`. Payment
-operations require the appropriate Xendit sandbox configuration and
-idempotency keys.
+The Xendit deposit, withdrawal, reconciliation, and webhook paths are documented
+in [`backend/docs/XENDIT_INTEGRATION.md`](backend/docs/XENDIT_INTEGRATION.md).
+Cash-in/out requires valid Xendit sandbox credentials and idempotency keys.
+
+## Vercel and Prisma Postgres deployment
+
+Deploy the backend and frontend as separate Vercel projects from this
+repository:
+
+| Project | Root Directory | Framework | Install / Build | Output |
+| --- | --- | --- | --- | --- |
+| `it-18-aiem-1-capilitan` (API) | `backend` | Other (Node.js functions) | `npm ci` / `npm run build` | Leave blank |
+| `it-18-aiem-1-capilitan-backend-with-frontend` (web) | `frontend` | Nuxt.js | `npm ci` / `npm run build` | Leave blank |
+
+The backend's `api/` functions serve `/api` and `/api/*`; do not use a Vercel
+NestJS preset that runs `src/main.ts` as a long-lived server. The frontend's
+Production environment must set
+`NUXT_PUBLIC_API_BASE_URL=https://it-18-aiem-1-capilitan.vercel.app/api`.
+
+Attach the `prisma-postgres-amber-umbrella` storage integration to the backend
+project. Add a private `JWT_SECRET` (at least 32 bytes),
+`FRONTEND_URL=https://it-18-aiem-1-capilitan-backend.vercel.app`,
+`BACKEND_URL=https://it-18-aiem-1-capilitan.vercel.app`, and
+`CORS_ORIGINS=https://it-18-aiem-1-capilitan-backend.vercel.app,https://it-18-aiem-1-capilitan.vercel.app`.
+The backend also permits HTTPS Vercel preview origins. Configure optional
+Xendit credentials only if payment flows are enabled.
+
+The runtime prefers pooled PostgreSQL URLs (`DATABASE_URL_POOLED`,
+`PRISMA_DATABASE_URL`, `DATABASE_URL`, then `POSTGRES_URL`) and the Prisma CLI
+uses the direct `POSTGRES_URL` before `DATABASE_URL`. URLs must use
+`postgres://` or `postgresql://` for the installed PostgreSQL driver adapter.
+Apply remote migrations using `npx prisma migrate deploy`; never use
+`prisma migrate dev` in production. For safe local remote-database operations,
+follow the `.env.vercel` procedure in [`backend/README.md`](backend/README.md).
+
+Local development and pgAdmin 4 remain on the ignored local `.env` and
+`localhost:5432`. To inspect the hosted database in pgAdmin, use the connection
+details from Vercel's direct `POSTGRES_URL` and set SSL mode to **Require**.

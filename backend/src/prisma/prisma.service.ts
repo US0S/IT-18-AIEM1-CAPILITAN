@@ -1,6 +1,11 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../generated/prisma/client';
+import { getRuntimeDatabaseUrl } from './database-url';
+
+const globalForPrisma = globalThis as typeof globalThis & {
+  __nexusBankPrisma?: PrismaService;
+};
 
 @Injectable()
 export class PrismaService
@@ -8,13 +13,17 @@ export class PrismaService
   implements OnModuleInit, OnModuleDestroy
 {
   constructor() {
-    const connectionString = process.env.DATABASE_URL;
-
-    if (!connectionString) {
-      throw new Error('DATABASE_URL must be set in the environment');
-    }
-
-    super({ adapter: new PrismaPg({ connectionString }) });
+    const connectionString = getRuntimeDatabaseUrl();
+    const max = process.env.VERCEL
+      ? 1
+      : Number(process.env.DATABASE_POOL_MAX ?? 10);
+    super({
+      adapter: new PrismaPg({
+        connectionString,
+        max,
+        connectionTimeoutMillis: 10_000,
+      }),
+    });
   }
 
   async onModuleInit() {
@@ -24,4 +33,9 @@ export class PrismaService
   async onModuleDestroy() {
     await this.$disconnect();
   }
+}
+
+export function getPrismaService(): PrismaService {
+  globalForPrisma.__nexusBankPrisma ??= new PrismaService();
+  return globalForPrisma.__nexusBankPrisma;
 }
