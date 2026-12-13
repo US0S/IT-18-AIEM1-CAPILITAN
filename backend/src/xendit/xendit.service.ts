@@ -1532,17 +1532,40 @@ export class XenditService {
   }
 
   private invoiceReturnUrl(status: 'success' | 'failed', referenceNo: string) {
-    const frontendUrl = this.config.get<string>('FRONTEND_URL');
+    const frontendUrl = this.config.get<string>('FRONTEND_URL')?.trim();
     if (!frontendUrl) {
       throw new ServiceUnavailableException(
         'FRONTEND_URL must be configured before creating payment invoices',
+      );
+    }
+    let frontendOrigin: URL;
+    try {
+      frontendOrigin = new URL(frontendUrl);
+    } catch {
+      throw new ServiceUnavailableException(
+        'FRONTEND_URL must be an absolute frontend URL',
+      );
+    }
+    const localHosts = new Set([
+      'localhost',
+      '127.0.0.1',
+      '0.0.0.0',
+      '[::1]',
+    ]);
+    if (
+      this.config.get<string>('NODE_ENV') === 'production' &&
+      (frontendOrigin.protocol !== 'https:' ||
+        localHosts.has(frontendOrigin.hostname))
+    ) {
+      throw new ServiceUnavailableException(
+        'FRONTEND_URL must be the public HTTPS frontend URL in production',
       );
     }
     const returnPath =
       status === 'success'
         ? XENDIT_INVOICE_DEFAULTS.successReturnPath
         : XENDIT_INVOICE_DEFAULTS.failureReturnPath;
-    const url = new URL(returnPath, frontendUrl);
+    const url = new URL(returnPath, frontendOrigin);
     url.searchParams.set('referenceNo', referenceNo);
     return url.toString();
   }

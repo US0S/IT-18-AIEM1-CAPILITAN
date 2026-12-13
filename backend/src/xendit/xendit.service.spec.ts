@@ -60,7 +60,8 @@ describe('XenditService', () => {
       amount: new Prisma.Decimal(10000),
       paymentStatus: PaymentStatus.PENDING,
       paymentChannel: 'GCASH',
-      paymentReturnUrl: 'http://localhost:3001/cash-in?status=success',
+      paymentReturnUrl:
+        'http://localhost:3001/deposit?status=success&referenceNo=CI-21',
       accountId: 3,
       idempotencyKey: 'cash-in-test-uuid',
     };
@@ -103,6 +104,10 @@ describe('XenditService', () => {
         amount: 10000,
         currency: 'PHP',
         external_id: 'CI-21',
+        success_redirect_url:
+          'http://localhost:3001/deposit?status=success&referenceNo=CI-21',
+        failure_redirect_url:
+          'http://localhost:3001/deposit?status=failed&referenceNo=CI-21',
         payment_methods: ['GCASH'],
       });
       expect(new Headers(request.headers).get('Idempotency-key')).toBe(
@@ -353,7 +358,8 @@ describe('XenditService', () => {
       amount: new Prisma.Decimal(100),
       paymentStatus: PaymentStatus.PENDING,
       paymentChannel: 'GCASH',
-      paymentReturnUrl: 'http://localhost:3001/cash-in?status=success',
+      paymentReturnUrl:
+        'http://localhost:3001/deposit?status=success&referenceNo=CI-22',
       accountId: 3,
       idempotencyKey: 'cash-in-no-url',
     };
@@ -394,6 +400,38 @@ describe('XenditService', () => {
     } finally {
       fetch.mockRestore();
     }
+  });
+
+  it('rejects localhost payment return URLs in production', async () => {
+    configMock.get.mockImplementation((key: string) => {
+      const values: Record<string, string> = {
+        XENDIT_SECRET_KEY: 'test-secret',
+        FRONTEND_URL: 'http://localhost:3001',
+        NODE_ENV: 'production',
+      };
+      return values[key];
+    });
+    prisma.account.findUnique.mockResolvedValue({
+      id: 3,
+      userId: 7,
+      status: 'active',
+    });
+    prisma.transaction.findUnique.mockResolvedValue(null);
+
+    await expect(
+      service.cashIn(
+        3,
+        { amount: 100, paymentMethod: 'GCASH' },
+        'cash-in-production-local-url',
+        { id: 7, email: 'member@example.com', role: 'member' },
+      ),
+    ).rejects.toMatchObject({
+      response: {
+        message:
+          'FRONTEND_URL must be the public HTTPS frontend URL in production',
+      },
+    });
+    expect(prisma.transaction.create).not.toHaveBeenCalled();
   });
 
   it('provisions an account and leaves payment methods unrestricted when omitted', async () => {
