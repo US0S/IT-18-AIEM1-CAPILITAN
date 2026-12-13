@@ -4,8 +4,9 @@ Nuxt 4 serves the responsive member/admin application on port `3001`.
 The app preserves the original Inter, royal-blue, navy, and white visual
 identity. Nuxt natively loads `frontend/.env` and exposes the configured
 public runtime settings to browser code. The API URL defaults to
-`http://localhost:3000/api` and can be overridden with
-`NUXT_PUBLIC_API_BASE`.
+the production API and can be overridden with `NUXT_PUBLIC_API_BASE_URL`.
+For local development, set it to `http://localhost:3000/api` in
+`frontend/.env`.
 
 ## Endpoint mapping
 
@@ -43,7 +44,8 @@ npm ci
 npm run dev
 ```
 
-Copy `frontend/.env.example` to `frontend/.env` for local runtime settings.
+Copy `frontend/.env.example` to `frontend/.env` for local runtime settings;
+the example points at the local NestJS server.
 The root `.env.example` contains backend settings. The auth
 store uses SSR-aware cookies for token hydration. `useApi()` adds the bearer
 token and a UUID `Idempotency-Key` to cash-in/out, contributions, savings

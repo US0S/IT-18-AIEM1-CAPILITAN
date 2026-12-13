@@ -44,7 +44,7 @@ export function useApi() {
 
     return await ofetch<T>(path, {
       ...options,
-      baseURL: config.public.apiBase,
+      baseURL: config.public.apiBaseUrl,
       headers,
       onResponseError: ({ response }) => {
         const status = response.status;

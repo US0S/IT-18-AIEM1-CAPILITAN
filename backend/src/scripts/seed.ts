@@ -3,16 +3,17 @@ import { config as loadEnv } from 'dotenv';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../generated/prisma/client';
 import { hashPassword } from '../auth/password';
+import { getMigrationDatabaseUrl } from '../prisma/database-url';
 
 loadEnv({
   path: [resolve(process.cwd(), '../.env'), resolve(process.cwd(), '.env')],
 });
 
 async function seed() {
-  const connectionString = process.env.DATABASE_URL;
+  const connectionString = getMigrationDatabaseUrl();
   const password = process.env.SEED_DEFAULT_PASSWORD;
-  if (!connectionString || !password || password.length < 12) {
-    throw new Error('DATABASE_URL and a 12+ character SEED_DEFAULT_PASSWORD are required');
+  if (!password || password.length < 12) {
+    throw new Error('A 12+ character SEED_DEFAULT_PASSWORD is required');
   }
 
   const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });

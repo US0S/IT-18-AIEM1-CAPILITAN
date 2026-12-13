@@ -34,8 +34,11 @@ export default defineNuxtConfig({
   },
   runtimeConfig: {
     public: {
-      apiBase: 'http://localhost:3000/api',
-      appEnv: 'development',
+      apiBaseUrl:
+        process.env.NUXT_PUBLIC_API_BASE_URL ||
+        process.env.NUXT_PUBLIC_API_BASE ||
+        'https://it-18-aiem-1-capilitan.vercel.app/api',
+      appEnv: process.env.NUXT_PUBLIC_APP_ENV || 'development',
     },
   },
   typescript: { strict: true, typeCheck: true },
