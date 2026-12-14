@@ -7,6 +7,7 @@ const props = defineProps<{ flow: Flow }>();
 const accountsStore = useAccountsStore();
 const transactionsStore = useTransactionsStore();
 const auth = useAuthStore();
+const { notify } = useAppNotification();
 const api = useApi();
 const route = useRoute();
 const accountId = computed(() => accountsStore.activeAccount?.id ?? null);
@@ -190,7 +191,7 @@ async function confirmTransaction() {
       if (!/^\d{6}$/.test(otp.value)) {
         throw new Error("Enter the 6-digit withdrawal OTP.");
       }
-      result.value = await accountsStore.confirmWithdrawal(activeAccountId, {
+      const withdrawalResult = await accountsStore.confirmWithdrawal(activeAccountId, {
         amount: Number(amount.value),
         channelCode: payoutChannel.value,
         accountHolderName: accountHolderName.value.trim(),
@@ -200,16 +201,47 @@ async function confirmTransaction() {
         recipientIdentifier: recipientIdentifier.value.trim(),
         note: withdrawalNote.value.trim(),
       });
-      await Promise.all([
-        accountsStore.fetchAccounts(),
-        transactionsStore.fetchTransactions(),
-      ]).catch((error: unknown) => {
-        errorMessage.value =
-          error instanceof Error
-            ? `Withdrawal submitted, but account or transaction details could not refresh: ${error.message}`
-            : "Withdrawal submitted, but account or transaction details could not refresh.";
-      });
+      result.value = withdrawalResult;
+      if (withdrawalResult.paymentStatus === 'FAILED') {
+        statusMessage.value = 'The withdrawal was not completed. Review the status below before trying again.';
+        return;
+      }
+
+      let refreshWarning = '';
+      try {
+        await Promise.all([
+          accountsStore.fetchAccounts(),
+          transactionsStore.fetchTransactions(),
+        ]);
+      } catch (error) {
+        refreshWarning = error instanceof Error
+          ? `Account or transaction details could not refresh: ${error.message}`
+          : 'Account or transaction details could not refresh.';
+      }
+
+      const withdrawalMessage = withdrawalResult.paymentStatus === 'COMPLETED'
+        ? 'Withdrawal completed.'
+        : 'Withdrawal submitted and is waiting for confirmation.';
+      const referenceMessage = withdrawalResult.referenceNo
+        ? ` Ref: ${withdrawalResult.referenceNo}.`
+        : '';
+      notify(
+        `${withdrawalMessage}${referenceMessage}${refreshWarning ? ` ${refreshWarning}` : ''}`,
+        refreshWarning ? 'warning' : 'success',
+      );
+
+      amount.value = '';
+      otp.value = '';
+      otpExpiresAt.value = '';
+      otpRequested.value = false;
+      devOtp.value = '';
+      recipientIdentifier.value = '';
+      recipientName.value = '';
+      recipientAccountNumber.value = '';
+      recipientVerified.value = false;
+      withdrawalNote.value = '';
       cashInConfirmationOpen.value = false;
+      await navigateTo('/dashboard');
     }
   } catch (error) {
     errorMessage.value =
@@ -492,25 +524,34 @@ onMounted(async () => {
           >Continue to secure checkout</a
         >
       </div>
-      <button
-        class="button-primary"
-        :disabled="
-          submitting ||
-          loading ||
-          (flow === 'withdraw' && !accountsStore.accounts.length)
-        "
-        type="submit"
-      >
-        {{
-          submitting
-            ? "Submitting…"
-            : flow === "deposit"
-              ? "Deposit"
-              : otpRequested
-                ? "Confirm Withdrawal"
-                : "Request Withdrawal OTP"
-        }}
-      </button>
+      <div class="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+        <NuxtLink
+          v-if="flow === 'withdraw'"
+          class="btn btn-secondary w-full sm:w-auto"
+          to="/dashboard"
+        >
+          Cancel
+        </NuxtLink>
+        <button
+          class="button-primary w-full sm:w-auto"
+          :disabled="
+            submitting ||
+            loading ||
+            (flow === 'withdraw' && !accountsStore.accounts.length)
+          "
+          type="submit"
+        >
+          {{
+            submitting
+              ? "Submitting…"
+              : flow === "deposit"
+                ? "Deposit"
+                : otpRequested
+                  ? "Confirm Withdrawal"
+                  : "Request Withdrawal OTP"
+          }}
+        </button>
+      </div>
     </form>
 
     <div
@@ -520,7 +561,7 @@ onMounted(async () => {
       @click.self="cashInConfirmationOpen = false"
     >
       <section
-        class="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"
+        class="w-[calc(100vw-2rem)] max-h-[90vh] max-w-lg overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl sm:p-6"
         role="dialog"
         aria-modal="true"
         aria-labelledby="deposit-confirmation-title"
@@ -574,14 +615,14 @@ onMounted(async () => {
         >
           {{ errorMessage }}
         </p>
-        <div class="mt-5 flex justify-end gap-2">
+        <div class="mt-5 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
           <button
             class="btn btn-secondary"
             :disabled="submitting"
             type="button"
             @click="cashInConfirmationOpen = false"
           >
-            Edit details
+            Cancel
           </button>
           <button
             class="button-primary"

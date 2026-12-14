@@ -71,6 +71,10 @@ async function submit() {
       <button class="button-primary w-full" :disabled="submitting" type="submit">
         {{ submitting ? 'Creating account…' : 'Create account' }}
       </button>
+      <p class="text-xs leading-5 text-sage">
+        By creating an account, you agree to our
+        <NuxtLink class="font-semibold text-sea underline" to="/terms">Terms &amp; Conditions</NuxtLink>.
+      </p>
     </form>
     <p class="mt-6 text-center text-sm text-sage">
       Already registered?

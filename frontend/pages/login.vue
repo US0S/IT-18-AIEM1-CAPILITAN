@@ -158,6 +158,10 @@ async function finishSignIn() {
       </button>
     </div>
     <p class="mt-6 text-center text-sm text-sage">
+      Review our
+      <NuxtLink class="font-bold text-sea hover:underline" to="/terms">Terms &amp; Conditions</NuxtLink>.
+    </p>
+    <p class="mt-4 text-center text-sm text-sage">
       New to NexusBank?
       <NuxtLink class="font-bold text-sea hover:underline" to="/register">Create an account</NuxtLink>
     </p>

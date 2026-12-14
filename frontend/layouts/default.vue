@@ -16,6 +16,7 @@ const links = computed(() => {
     const authenticatedLinks = [
       { label: 'Dashboard', to: '/dashboard' },
       { label: 'Groups', to: '/groups' },
+      { label: 'Vaults', to: '/savings' },
       { label: 'Transactions', to: '/transactions' },
     ];
     return authenticatedLinks;
@@ -81,16 +82,13 @@ async function signOut() {
       </nav>
     </header>
 
+    <AppToast />
+
     <main id="main" class="main-content">
       <slot />
     </main>
 
-    <footer class="site-footer">
-      <div class="container">
-        <p>NexusBank is an academic project for ITE 18 – AIEM1 at Caraga State University. Demo transactions only; no real money is used.</p>
-        <p>Frontend team: Ashley Shanne P. Caña &amp; Richelle Ann W. Calabroso.</p>
-      </div>
-    </footer>
+    <AppFooter />
   </div>
 </template>
 
@@ -98,23 +96,32 @@ async function signOut() {
 .app { min-height: 100vh; display: flex; flex-direction: column; }
 .main-content { width: 100%; flex: 1; padding-block: 1.75rem 3rem; }
 .site-header { position: sticky; top: 0; z-index: 100; border-bottom: 1px solid var(--border); background: var(--surface); }
-.nav { display: flex; min-height: 72px; align-items: center; justify-content: space-between; gap: .75rem; }
+.nav { display: flex; min-height: 72px; min-width: 0; align-items: center; justify-content: space-between; gap: .75rem; }
 .brand { display: flex; align-items: center; gap: .6rem; color: var(--navy); text-decoration: none; }
 .logo-box { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 8px; background: var(--navy); color: #fff; font-size: 1.15rem; font-weight: 800; }
 .brand-name { font-size: 1.3rem; font-weight: 800; letter-spacing: -.03em; }
-.nav-links, .auth-actions { display: flex; align-items: center; gap: .35rem; }
-.nav-link { border-radius: 999px; padding: .5rem .85rem; color: var(--muted); font-size: .9rem; font-weight: 600; text-decoration: none; }
+.nav-links, .auth-actions { display: flex; min-width: 0; align-items: center; gap: .35rem; }
+.nav-link { display: inline-flex; min-height: 44px; flex: 0 0 auto; align-items: center; border-radius: 999px; padding: .5rem .85rem; color: var(--muted); font-size: .9rem; font-weight: 600; text-decoration: none; }
 .nav-link:hover, .nav-link-active { background: var(--primary-soft); color: var(--primary); }
 .admin-link { display: inline-flex; }
 .user-name { max-width: 15rem; overflow: hidden; color: var(--muted); font-size: .85rem; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
 .btn { border: 0; cursor: pointer; }
 .auth-actions .btn { border-radius: 999px; }
 .logout-error { position: absolute; right: 1rem; top: 100%; color: var(--danger); font-size: .8rem; }
-.site-footer { border-top: 1px solid var(--border); background: var(--surface); padding-block: 1.25rem; color: var(--muted); font-size: .85rem; }
-.site-footer p + p { margin-top: .25rem; }
 @media (max-width: 760px) {
-  .nav { flex-wrap: wrap; padding-block: .75rem; }
-  .nav-links { order: 3; width: 100%; justify-content: center; overflow-x: auto; }
+  .nav { flex-wrap: wrap; padding-block: .5rem; }
+  .nav-links { order: 3; width: 100%; flex: 1 0 100%; justify-content: flex-start; overflow-x: auto; padding-block: .2rem; scrollbar-width: none; }
+  .nav-links::-webkit-scrollbar { display: none; }
   .user-name { display: inline-block; max-width: 8rem; }
+}
+@media (max-width: 380px) {
+  .brand { gap: .4rem; }
+  .brand-name { font-size: 1.1rem; }
+  .logo-box { width: 32px; height: 32px; }
+  .auth-actions { gap: .2rem; }
+  .auth-actions .btn { padding: .55rem .65rem; font-size: .8rem; }
+}
+@media (max-width: 330px) {
+  .user-name { display: none; }
 }
 </style>

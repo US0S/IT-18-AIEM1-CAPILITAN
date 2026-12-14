@@ -26,7 +26,7 @@ onMounted(load);
 </script>
 
 <template>
-  <section class="mx-auto max-w-6xl">
+  <section class="mx-auto min-w-0 max-w-7xl">
     <header class="mb-7">
       <p class="mb-2 text-xs font-bold uppercase tracking-[0.2em] text-primary">
         Personal account
@@ -55,15 +55,17 @@ onMounted(load);
     </div>
     <template v-else>
       <section class="mb-8 grid gap-4 sm:grid-cols-2" aria-label="Balances">
-        <article class="balance-card">
+        <article class="balance-card min-w-0">
           <p>Personal account balance</p>
           <template v-if="accounts.activeAccount">
             <h2>{{ formatPhp(accounts.activeAccount.balance) }}</h2>
-            <span>Account {{ accounts.activeAccount.accountNumber }}</span>
+            <span class="break-all text-xs sm:break-normal sm:text-sm">
+              Account {{ accounts.activeAccount.accountNumber }}
+            </span>
           </template>
           <h2 v-else>Not available</h2>
         </article>
-        <article class="balance-card">
+        <article class="balance-card min-w-0">
           <p>Total across your group wallets</p>
           <h2>
             {{
