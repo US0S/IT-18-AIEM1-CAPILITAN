@@ -1,7 +1,11 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
-import express from 'express';
+import express, {
+  type NextFunction,
+  type Request,
+  type Response,
+} from 'express';
 import { AppModule } from './app.module';
 
 const DEFAULT_CORS_ORIGINS = [
@@ -16,7 +20,13 @@ export async function createApplication() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bodyParser: false,
   });
+  const expressApp = app.getHttpAdapter().getInstance();
+  expressApp.disable('etag');
   app.use(express.json({ limit: '7mb' }));
+  app.use((_request: Request, response: Response, next: NextFunction) => {
+    response.setHeader('Cache-Control', 'private, no-store');
+    next();
+  });
   app.setGlobalPrefix('api');
   const corsOrigins = new Set(
     [

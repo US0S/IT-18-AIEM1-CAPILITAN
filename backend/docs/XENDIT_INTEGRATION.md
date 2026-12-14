@@ -16,7 +16,7 @@ a failed or reversed payout callback.
 | --- | --- |
 | `src/xendit/xendit.module.ts` | Registers and exports the gateway service and controllers. |
 | `src/xendit/xendit.service.ts` | Basic Auth invoice/payout requests, payment reservations, status sync, locking, webhook reconciliation, and chained audit writes. |
-| `src/xendit/xendit.config.ts` | Default PHP invoice description, duration, and local return URLs. |
+| `src/xendit/xendit.config.ts` | Default PHP invoice description, duration, and payment return paths. |
 | `src/accounts/accounts.controller.ts` | Authenticated account cash-in and invoice-sync endpoints. |
 | `src/xendit/xendit.controller.ts` | Cash-out and admin-only Xendit read endpoints. |
 | `src/xendit/webhooks.controller.ts` | Public callback route; the callback token is checked in the service. |
@@ -58,6 +58,13 @@ The root environment file should set `PORT=3000`, `FRONTEND_URL=http://localhost
 and `XENDIT_API_URL=https://api.xendit.co`. In `frontend/.env`, set
 `NUXT_PUBLIC_API_BASE=http://localhost:3000/api`. The repository `.gitignore`
 excludes `.env` files and CSVs; keep only placeholder values in `.env.example`.
+
+For Vercel, set the backend `FRONTEND_URL` environment variable to the frontend
+project's public HTTPS origin (without `/api`), for both Preview and Production,
+then redeploy the backend. Do not use `localhost` or the backend API URL. The
+backend rejects local or non-HTTPS return URLs in production. This only affects
+invoices created after the new deployment; an existing Xendit checkout keeps
+the return URL it was created with.
 
 Use `npm run prisma:migrate:dev` to apply the included migrations, check for
 schema drift, and regenerate the Prisma client. `npm run build` and
